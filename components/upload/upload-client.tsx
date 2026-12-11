@@ -2,6 +2,7 @@
 
 import * as React from 'react';
 import Link from 'next/link';
+import Image from 'next/image';
 import {
   UploadCloud,
   FileText,
@@ -667,9 +668,12 @@ export function UploadClient() {
                         {/* Thumbnail */}
                         <div className="h-14 w-14 shrink-0 overflow-hidden rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface-muted)] flex items-center justify-center">
                           {item.previewUrl ? (
-                            <img
+                            <Image
                               src={item.previewUrl}
                               alt={`Preview of ${item.file.name}`}
+                              width={56}
+                              height={56}
+                              unoptimized
                               className="h-full w-full object-cover"
                             />
                           ) : (

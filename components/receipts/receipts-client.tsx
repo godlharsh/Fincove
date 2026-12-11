@@ -2,6 +2,7 @@
 
 import * as React from 'react';
 import Link from 'next/link';
+import Image from 'next/image';
 import {
   FileText,
   Eye,
@@ -29,12 +30,21 @@ import {
 } from '@/lib/format';
 import type { ReceiptWithUrl } from '@/types';
 
-export function ReceiptsClient() {
+export interface ReceiptsClientProps {
+  initialReceipts: ReceiptWithUrl[];
+  initialError?: string | null;
+}
+
+export function ReceiptsClient({
+  initialReceipts,
+  initialError = null,
+}: ReceiptsClientProps) {
   const { toast } = useToast();
 
-  const [receipts, setReceipts] = React.useState<ReceiptWithUrl[]>([]);
-  const [isLoading, setIsLoading] = React.useState(true);
-  const [error, setError] = React.useState<string | null>(null);
+  const [receipts, setReceipts] =
+    React.useState<ReceiptWithUrl[]>(initialReceipts);
+  const [isLoading, setIsLoading] = React.useState(false);
+  const [error, setError] = React.useState<string | null>(initialError);
 
   const [viewerReceipt, setViewerReceipt] =
     React.useState<ReceiptWithUrl | null>(null);
@@ -65,10 +75,6 @@ export function ReceiptsClient() {
       setIsLoading(false);
     }
   }, []);
-
-  React.useEffect(() => {
-    void loadReceipts();
-  }, [loadReceipts]);
 
   const handleConfirmDelete = async () => {
     if (!deleteTarget) return;
@@ -123,9 +129,12 @@ export function ReceiptsClient() {
             className="h-11 w-11 overflow-hidden rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface-muted)] flex items-center justify-center hover:border-[var(--color-accent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent)] transition-colors duration-150 cursor-pointer"
           >
             {isImage && row.signedUrl ? (
-              <img
+              <Image
                 src={row.signedUrl}
                 alt={row.file_name}
+                width={44}
+                height={44}
+                unoptimized
                 className="h-full w-full object-cover"
               />
             ) : (
@@ -330,10 +339,13 @@ export function ReceiptsClient() {
               />
             ) : viewerReceipt.mime_type.startsWith('image/') ? (
               <div className="flex items-center justify-center rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface-muted)] p-3 max-h-[65vh] overflow-auto">
-                <img
+                <Image
                   src={viewerReceipt.signedUrl}
                   alt={viewerReceipt.file_name}
-                  className="max-h-[60vh] w-auto rounded-[6px] object-contain"
+                  width={1200}
+                  height={900}
+                  unoptimized
+                  className="max-h-[60vh] w-auto h-auto rounded-[6px] object-contain"
                 />
               </div>
             ) : (

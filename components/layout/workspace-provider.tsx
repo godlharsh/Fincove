@@ -36,29 +36,22 @@ export function WorkspaceProvider({
   const searchParams = useSearchParams();
   const { toast } = useToast();
 
-  const [currency, setCurrency] = React.useState<string>(initialCurrency || 'INR');
+  const [optimisticCurrency, setOptimisticCurrency] = React.useState<string | null>(null);
   const [isUpdatingCurrency, setIsUpdatingCurrency] = React.useState(false);
+
+  const currency = optimisticCurrency ?? (initialCurrency || 'INR');
 
   const paramRange = searchParams.get('range');
   const parsedParamRange = dateRangeSchema.safeParse(paramRange);
-  const [dateRange, setDateRangeState] = React.useState<DateRangeKey>(
-    parsedParamRange.success ? parsedParamRange.data : '30d'
-  );
+  const [localDateRange, setLocalDateRange] = React.useState<DateRangeKey>('30d');
 
-  React.useEffect(() => {
-    setCurrency(initialCurrency || 'INR');
-  }, [initialCurrency]);
-
-  React.useEffect(() => {
-    const parsed = dateRangeSchema.safeParse(searchParams.get('range'));
-    if (parsed.success) {
-      setDateRangeState(parsed.data);
-    }
-  }, [searchParams]);
+  const dateRange: DateRangeKey = parsedParamRange.success
+    ? parsedParamRange.data
+    : localDateRange;
 
   const setDateRange = React.useCallback(
     (nextRange: DateRangeKey) => {
-      setDateRangeState(nextRange);
+      setLocalDateRange(nextRange);
       if (pathname === '/') {
         const params = new URLSearchParams(searchParams.toString());
         params.set('range', nextRange);
@@ -71,8 +64,8 @@ export function WorkspaceProvider({
   const updateCurrency = React.useCallback(
     async (nextCurrency: string) => {
       if (nextCurrency === currency) return;
-      const previous = currency;
-      setCurrency(nextCurrency);
+      const previous = optimisticCurrency;
+      setOptimisticCurrency(nextCurrency);
       setIsUpdatingCurrency(true);
 
       try {
@@ -96,7 +89,7 @@ export function WorkspaceProvider({
         });
         router.refresh();
       } catch (err) {
-        setCurrency(previous);
+        setOptimisticCurrency(previous);
         toast({
           variant: 'error',
           title: 'Could not save currency',
@@ -107,7 +100,7 @@ export function WorkspaceProvider({
         setIsUpdatingCurrency(false);
       }
     },
-    [currency, router, toast]
+    [currency, optimisticCurrency, router, toast]
   );
 
   return (

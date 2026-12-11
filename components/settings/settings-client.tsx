@@ -19,21 +19,25 @@ import { SUPPORTED_CURRENCIES } from '@/lib/constants';
 import { userSettingsUpdateSchema } from '@/lib/validation';
 import type { UserSettings } from '@/types/database';
 
-export function SettingsClient() {
+export interface SettingsClientProps {
+  initialCurrency: string;
+}
+
+export function SettingsClient({ initialCurrency }: SettingsClientProps) {
   const { currency: workspaceCurrency, updateCurrency } = useWorkspace();
 
-  const [selectedCurrency, setSelectedCurrency] =
-    React.useState<string>(workspaceCurrency);
-  const [savedCurrency, setSavedCurrency] =
-    React.useState<string>(workspaceCurrency);
-  const [isLoading, setIsLoading] = React.useState(true);
+  const [draftCurrency, setDraftCurrency] = React.useState<string | null>(null);
+  const [isLoading, setIsLoading] = React.useState(false);
   const [isSaving, setIsSaving] = React.useState(false);
   const [loadError, setLoadError] = React.useState<string | null>(null);
   const [fieldError, setFieldError] = React.useState<string | undefined>(
     undefined
   );
 
-  const loadSettings = React.useCallback(async () => {
+  const savedCurrency = workspaceCurrency || initialCurrency || 'INR';
+  const selectedCurrency = draftCurrency ?? savedCurrency;
+
+  const reloadSettings = React.useCallback(async () => {
     setIsLoading(true);
     setLoadError(null);
     try {
@@ -48,8 +52,7 @@ export function SettingsClient() {
       }
 
       const nextCurrency = payload?.settings?.default_currency || 'INR';
-      setSelectedCurrency(nextCurrency);
-      setSavedCurrency(nextCurrency);
+      setDraftCurrency(nextCurrency);
     } catch (err) {
       setLoadError(
         err instanceof Error ? err.message : 'Unable to load user settings.'
@@ -58,15 +61,6 @@ export function SettingsClient() {
       setIsLoading(false);
     }
   }, []);
-
-  React.useEffect(() => {
-    void loadSettings();
-  }, [loadSettings]);
-
-  React.useEffect(() => {
-    setSelectedCurrency(workspaceCurrency);
-    setSavedCurrency(workspaceCurrency);
-  }, [workspaceCurrency]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -85,7 +79,7 @@ export function SettingsClient() {
     setIsSaving(true);
     try {
       await updateCurrency(parsed.data.default_currency);
-      setSavedCurrency(parsed.data.default_currency);
+      setDraftCurrency(null);
     } finally {
       setIsSaving(false);
     }
@@ -104,7 +98,7 @@ export function SettingsClient() {
         <ErrorState
           title="Could not load settings"
           message={loadError}
-          onRetry={() => void loadSettings()}
+          onRetry={() => void reloadSettings()}
         />
       ) : isLoading ? (
         <Card className="max-w-xl p-6 space-y-4">
@@ -126,7 +120,7 @@ export function SettingsClient() {
               <Select
                 label="Currency"
                 value={selectedCurrency}
-                onChange={(e) => setSelectedCurrency(e.target.value)}
+                onChange={(e) => setDraftCurrency(e.target.value)}
                 error={fieldError}
                 disabled={isSaving}
                 options={SUPPORTED_CURRENCIES.map((c) => ({

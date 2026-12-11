@@ -24,9 +24,18 @@ export interface SpendingOverTimeChartProps {
   currency: string;
 }
 
+const emptySubscribe = () => () => {};
+
+function useIsMounted(): boolean {
+  return React.useSyncExternalStore(
+    emptySubscribe,
+    () => true,
+    () => false
+  );
+}
+
 export function SpendingOverTimeChart({ data, currency }: SpendingOverTimeChartProps) {
-  const [mounted, setMounted] = React.useState(false);
-  React.useEffect(() => setMounted(true), []);
+  const mounted = useIsMounted();
 
   return (
     <Card className="flex flex-col">
@@ -107,8 +116,7 @@ export function SpendingByCategoryChart({
   data,
   currency,
 }: SpendingByCategoryChartProps) {
-  const [mounted, setMounted] = React.useState(false);
-  React.useEffect(() => setMounted(true), []);
+  const mounted = useIsMounted();
 
   return (
     <Card className="flex flex-col">
