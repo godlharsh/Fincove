@@ -1,8 +1,9 @@
 -- ============================================================================
--- FINCOVE — Phase 1 Initial Schema, RLS Policies, Triggers & Storage Setup
+-- FINCOVE — Phase 1 Initial Schema, Hardened RLS, Ownership & Storage Setup
 -- ============================================================================
 -- Paste and run this entire script once in the Supabase Dashboard SQL Editor.
--- Safe to re-run (idempotent policies, triggers, indexes, and bucket upsert).
+-- Safe to re-run without deleting existing application data (idempotent DDL,
+-- constraints, policies, triggers, indexes, and bucket upsert).
 --
 -- MANUAL DASHBOARD STEPS AFTER RUNNING THIS SQL:
 -- 1. Authentication -> Providers -> Email:
@@ -27,6 +28,7 @@ create extension if not exists pgcrypto;
 create or replace function public.set_updated_at()
 returns trigger
 language plpgsql
+set search_path = public
 as $$
 begin
   new.updated_at = now();
@@ -159,11 +161,62 @@ create table if not exists public.receipts (
   updated_at timestamptz not null default now()
 );
 
+-- Composite unique key enables strict owner-scoped composite FKs from child tables
+do $$
+begin
+  if not exists (
+    select 1 from pg_constraint where conname = 'uq_receipts_id_user_id'
+  ) then
+    alter table public.receipts
+      add constraint uq_receipts_id_user_id unique (id, user_id);
+  end if;
+end $$;
+
 create index if not exists idx_receipts_user_id on public.receipts(user_id);
 create index if not exists idx_receipts_receipt_date on public.receipts(receipt_date);
 create index if not exists idx_receipts_category on public.receipts(category);
 create index if not exists idx_receipts_file_hash on public.receipts(file_hash);
 create index if not exists idx_receipts_user_created_at on public.receipts(user_id, created_at desc);
+
+-- Enforce same-user ownership on duplicate_of and user-scoped file_path integrity
+create or replace function public.validate_receipt_ownership()
+returns trigger
+language plpgsql
+set search_path = public
+as $$
+begin
+  if position('..' in coalesce(new.file_path, '')) > 0
+     or new.file_path not like (new.user_id::text || '/%') then
+    raise exception 'Invalid file_path for user %', new.user_id
+      using errcode = '42501';
+  end if;
+
+  if new.duplicate_of is not null then
+    if new.duplicate_of = new.id then
+      raise exception 'A receipt cannot reference itself in duplicate_of'
+        using errcode = '23514';
+    end if;
+
+    if not exists (
+      select 1
+      from public.receipts r
+      where r.id = new.duplicate_of
+        and r.user_id = new.user_id
+    ) then
+      raise exception 'duplicate_of must reference a receipt owned by the same user'
+        using errcode = '42501';
+    end if;
+  end if;
+
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_receipts_validate_ownership on public.receipts;
+create trigger trg_receipts_validate_ownership
+  before insert or update on public.receipts
+  for each row
+  execute function public.validate_receipt_ownership();
 
 alter table public.receipts enable row level security;
 
@@ -179,7 +232,11 @@ create policy "receipts_insert_own"
   on public.receipts
   for insert
   to authenticated
-  with check (auth.uid() = user_id);
+  with check (
+    auth.uid() = user_id
+    and position('..' in file_path) = 0
+    and file_path like (auth.uid()::text || '/%')
+  );
 
 drop policy if exists "receipts_update_own" on public.receipts;
 create policy "receipts_update_own"
@@ -187,7 +244,11 @@ create policy "receipts_update_own"
   for update
   to authenticated
   using (auth.uid() = user_id)
-  with check (auth.uid() = user_id);
+  with check (
+    auth.uid() = user_id
+    and position('..' in file_path) = 0
+    and file_path like (auth.uid()::text || '/%')
+  );
 
 drop policy if exists "receipts_delete_own" on public.receipts;
 create policy "receipts_delete_own"
@@ -204,6 +265,7 @@ create trigger trg_receipts_updated_at
 
 -- ----------------------------------------------------------------------------
 -- 3. receipt_line_items
+-- Strictly scoped to receipts owned by the same authenticated user.
 -- ----------------------------------------------------------------------------
 create table if not exists public.receipt_line_items (
   id uuid primary key default gen_random_uuid(),
@@ -216,6 +278,19 @@ create table if not exists public.receipt_line_items (
   created_at timestamptz not null default now()
 );
 
+do $$
+begin
+  if not exists (
+    select 1 from pg_constraint where conname = 'fk_receipt_line_items_receipt_owner'
+  ) then
+    alter table public.receipt_line_items
+      add constraint fk_receipt_line_items_receipt_owner
+      foreign key (receipt_id, user_id)
+      references public.receipts(id, user_id)
+      on delete cascade;
+  end if;
+end $$;
+
 create index if not exists idx_receipt_line_items_user_id on public.receipt_line_items(user_id);
 create index if not exists idx_receipt_line_items_receipt_id on public.receipt_line_items(receipt_id);
 
@@ -226,29 +301,69 @@ create policy "receipt_line_items_select_own"
   on public.receipt_line_items
   for select
   to authenticated
-  using (auth.uid() = user_id);
+  using (
+    auth.uid() = user_id
+    and exists (
+      select 1
+      from public.receipts r
+      where r.id = receipt_id
+        and r.user_id = auth.uid()
+    )
+  );
 
 drop policy if exists "receipt_line_items_insert_own" on public.receipt_line_items;
 create policy "receipt_line_items_insert_own"
   on public.receipt_line_items
   for insert
   to authenticated
-  with check (auth.uid() = user_id);
+  with check (
+    auth.uid() = user_id
+    and exists (
+      select 1
+      from public.receipts r
+      where r.id = receipt_id
+        and r.user_id = auth.uid()
+    )
+  );
 
 drop policy if exists "receipt_line_items_update_own" on public.receipt_line_items;
 create policy "receipt_line_items_update_own"
   on public.receipt_line_items
   for update
   to authenticated
-  using (auth.uid() = user_id)
-  with check (auth.uid() = user_id);
+  using (
+    auth.uid() = user_id
+    and exists (
+      select 1
+      from public.receipts r
+      where r.id = receipt_id
+        and r.user_id = auth.uid()
+    )
+  )
+  with check (
+    auth.uid() = user_id
+    and exists (
+      select 1
+      from public.receipts r
+      where r.id = receipt_id
+        and r.user_id = auth.uid()
+    )
+  );
 
 drop policy if exists "receipt_line_items_delete_own" on public.receipt_line_items;
 create policy "receipt_line_items_delete_own"
   on public.receipt_line_items
   for delete
   to authenticated
-  using (auth.uid() = user_id);
+  using (
+    auth.uid() = user_id
+    and exists (
+      select 1
+      from public.receipts r
+      where r.id = receipt_id
+        and r.user_id = auth.uid()
+    )
+  );
 
 -- ----------------------------------------------------------------------------
 -- 4. policies (schema only in Phase 1)
@@ -308,6 +423,7 @@ create trigger trg_policies_updated_at
 
 -- ----------------------------------------------------------------------------
 -- 5. members, split_groups, split_shares (schema only in Phase 1)
+-- Strictly owner-scoped across all foreign key relationships.
 -- ----------------------------------------------------------------------------
 create table if not exists public.members (
   id uuid primary key default gen_random_uuid(),
@@ -316,6 +432,16 @@ create table if not exists public.members (
   email text,
   created_at timestamptz not null default now()
 );
+
+do $$
+begin
+  if not exists (
+    select 1 from pg_constraint where conname = 'uq_members_id_user_id'
+  ) then
+    alter table public.members
+      add constraint uq_members_id_user_id unique (id, user_id);
+  end if;
+end $$;
 
 create index if not exists idx_members_user_id on public.members(user_id);
 
@@ -360,6 +486,26 @@ create table if not exists public.split_groups (
   updated_at timestamptz not null default now()
 );
 
+do $$
+begin
+  if not exists (
+    select 1 from pg_constraint where conname = 'uq_split_groups_id_user_id'
+  ) then
+    alter table public.split_groups
+      add constraint uq_split_groups_id_user_id unique (id, user_id);
+  end if;
+
+  if not exists (
+    select 1 from pg_constraint where conname = 'fk_split_groups_receipt_owner'
+  ) then
+    alter table public.split_groups
+      add constraint fk_split_groups_receipt_owner
+      foreign key (receipt_id, user_id)
+      references public.receipts(id, user_id)
+      on delete cascade;
+  end if;
+end $$;
+
 create index if not exists idx_split_groups_user_id on public.split_groups(user_id);
 create index if not exists idx_split_groups_receipt_id on public.split_groups(receipt_id);
 
@@ -370,29 +516,69 @@ create policy "split_groups_select_own"
   on public.split_groups
   for select
   to authenticated
-  using (auth.uid() = user_id);
+  using (
+    auth.uid() = user_id
+    and exists (
+      select 1
+      from public.receipts r
+      where r.id = receipt_id
+        and r.user_id = auth.uid()
+    )
+  );
 
 drop policy if exists "split_groups_insert_own" on public.split_groups;
 create policy "split_groups_insert_own"
   on public.split_groups
   for insert
   to authenticated
-  with check (auth.uid() = user_id);
+  with check (
+    auth.uid() = user_id
+    and exists (
+      select 1
+      from public.receipts r
+      where r.id = receipt_id
+        and r.user_id = auth.uid()
+    )
+  );
 
 drop policy if exists "split_groups_update_own" on public.split_groups;
 create policy "split_groups_update_own"
   on public.split_groups
   for update
   to authenticated
-  using (auth.uid() = user_id)
-  with check (auth.uid() = user_id);
+  using (
+    auth.uid() = user_id
+    and exists (
+      select 1
+      from public.receipts r
+      where r.id = receipt_id
+        and r.user_id = auth.uid()
+    )
+  )
+  with check (
+    auth.uid() = user_id
+    and exists (
+      select 1
+      from public.receipts r
+      where r.id = receipt_id
+        and r.user_id = auth.uid()
+    )
+  );
 
 drop policy if exists "split_groups_delete_own" on public.split_groups;
 create policy "split_groups_delete_own"
   on public.split_groups
   for delete
   to authenticated
-  using (auth.uid() = user_id);
+  using (
+    auth.uid() = user_id
+    and exists (
+      select 1
+      from public.receipts r
+      where r.id = receipt_id
+        and r.user_id = auth.uid()
+    )
+  );
 
 drop trigger if exists trg_split_groups_updated_at on public.split_groups;
 create trigger trg_split_groups_updated_at
@@ -412,8 +598,32 @@ create table if not exists public.split_shares (
   unique (split_group_id, member_id)
 );
 
+do $$
+begin
+  if not exists (
+    select 1 from pg_constraint where conname = 'fk_split_shares_group_owner'
+  ) then
+    alter table public.split_shares
+      add constraint fk_split_shares_group_owner
+      foreign key (split_group_id, user_id)
+      references public.split_groups(id, user_id)
+      on delete cascade;
+  end if;
+
+  if not exists (
+    select 1 from pg_constraint where conname = 'fk_split_shares_member_owner'
+  ) then
+    alter table public.split_shares
+      add constraint fk_split_shares_member_owner
+      foreign key (member_id, user_id)
+      references public.members(id, user_id)
+      on delete cascade;
+  end if;
+end $$;
+
 create index if not exists idx_split_shares_user_id on public.split_shares(user_id);
 create index if not exists idx_split_shares_split_group_id on public.split_shares(split_group_id);
+create index if not exists idx_split_shares_member_id on public.split_shares(member_id);
 
 alter table public.split_shares enable row level security;
 
@@ -422,29 +632,99 @@ create policy "split_shares_select_own"
   on public.split_shares
   for select
   to authenticated
-  using (auth.uid() = user_id);
+  using (
+    auth.uid() = user_id
+    and exists (
+      select 1
+      from public.split_groups sg
+      where sg.id = split_group_id
+        and sg.user_id = auth.uid()
+    )
+    and exists (
+      select 1
+      from public.members m
+      where m.id = member_id
+        and m.user_id = auth.uid()
+    )
+  );
 
 drop policy if exists "split_shares_insert_own" on public.split_shares;
 create policy "split_shares_insert_own"
   on public.split_shares
   for insert
   to authenticated
-  with check (auth.uid() = user_id);
+  with check (
+    auth.uid() = user_id
+    and exists (
+      select 1
+      from public.split_groups sg
+      where sg.id = split_group_id
+        and sg.user_id = auth.uid()
+    )
+    and exists (
+      select 1
+      from public.members m
+      where m.id = member_id
+        and m.user_id = auth.uid()
+    )
+  );
 
 drop policy if exists "split_shares_update_own" on public.split_shares;
 create policy "split_shares_update_own"
   on public.split_shares
   for update
   to authenticated
-  using (auth.uid() = user_id)
-  with check (auth.uid() = user_id);
+  using (
+    auth.uid() = user_id
+    and exists (
+      select 1
+      from public.split_groups sg
+      where sg.id = split_group_id
+        and sg.user_id = auth.uid()
+    )
+    and exists (
+      select 1
+      from public.members m
+      where m.id = member_id
+        and m.user_id = auth.uid()
+    )
+  )
+  with check (
+    auth.uid() = user_id
+    and exists (
+      select 1
+      from public.split_groups sg
+      where sg.id = split_group_id
+        and sg.user_id = auth.uid()
+    )
+    and exists (
+      select 1
+      from public.members m
+      where m.id = member_id
+        and m.user_id = auth.uid()
+    )
+  );
 
 drop policy if exists "split_shares_delete_own" on public.split_shares;
 create policy "split_shares_delete_own"
   on public.split_shares
   for delete
   to authenticated
-  using (auth.uid() = user_id);
+  using (
+    auth.uid() = user_id
+    and exists (
+      select 1
+      from public.split_groups sg
+      where sg.id = split_group_id
+        and sg.user_id = auth.uid()
+    )
+    and exists (
+      select 1
+      from public.members m
+      where m.id = member_id
+        and m.user_id = auth.uid()
+    )
+  );
 
 -- ----------------------------------------------------------------------------
 -- 6. Private Storage Bucket "receipts" & Folder-Scoped Policies ({user_id}/...)
@@ -472,6 +752,8 @@ create policy "receipts_storage_select_own"
   to authenticated
   using (
     bucket_id = 'receipts'
+    and auth.uid() is not null
+    and position('..' in name) = 0
     and (storage.foldername(name))[1] = auth.uid()::text
   );
 
@@ -482,6 +764,9 @@ create policy "receipts_storage_insert_own"
   to authenticated
   with check (
     bucket_id = 'receipts'
+    and auth.uid() is not null
+    and position('..' in name) = 0
+    and coalesce(storage.filename(name), '') <> ''
     and (storage.foldername(name))[1] = auth.uid()::text
   );
 
@@ -492,10 +777,15 @@ create policy "receipts_storage_update_own"
   to authenticated
   using (
     bucket_id = 'receipts'
+    and auth.uid() is not null
+    and position('..' in name) = 0
     and (storage.foldername(name))[1] = auth.uid()::text
   )
   with check (
     bucket_id = 'receipts'
+    and auth.uid() is not null
+    and position('..' in name) = 0
+    and coalesce(storage.filename(name), '') <> ''
     and (storage.foldername(name))[1] = auth.uid()::text
   );
 
@@ -506,6 +796,8 @@ create policy "receipts_storage_delete_own"
   to authenticated
   using (
     bucket_id = 'receipts'
+    and auth.uid() is not null
+    and position('..' in name) = 0
     and (storage.foldername(name))[1] = auth.uid()::text
   );
 
