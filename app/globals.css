@@ -1,0 +1,52 @@
+@import "tailwindcss";
+
+:root {
+  /* Core Surfaces */
+  --color-bg: #F6F8FA;
+  --color-surface: #FFFFFF;
+  --color-surface-muted: #F1F5F9;
+
+  /* Navy Sidebar & Brand */
+  --color-navy: #0B1B33;
+  --color-navy-elevated: #122847;
+  --color-navy-border: #1C3559;
+
+  /* Teal Accent (WCAG AA compliant with white text) */
+  --color-accent: #0B7F73;
+  --color-accent-hover: #096B61;
+  --color-accent-active: #075950;
+  --color-accent-bright: #0F9D8F;
+
+  /* Typography */
+  --color-text-primary: #0F172A;
+  --color-text-secondary: #334155;
+  --color-text-muted: #526277;
+
+  /* Borders & Elevation */
+  --color-border: #E2E8F0;
+  --color-border-strong: #CBD5E1;
+  --shadow-card: 0 1px 2px 0 rgba(11, 27, 51, 0.04), 0 1px 3px 0 rgba(11, 27, 51, 0.03);
+
+  /* Semantic Status */
+  --color-success: #047857;
+  --color-warning: #B45309;
+  --color-danger: #DC2626;
+}
+
+@theme inline {
+  --color-background: var(--color-bg);
+  --color-foreground: var(--color-text-primary);
+  --font-sans: var(--font-inter), ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-mono: var(--font-geist-mono), ui-monospace, SFMono-Regular, monospace;
+}
+
+html,
+body {
+  background-color: var(--color-bg);
+  color: var(--color-text-primary);
+  font-family: var(--font-sans);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}

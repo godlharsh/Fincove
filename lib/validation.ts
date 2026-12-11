@@ -1,0 +1,97 @@
+import { z } from 'zod';
+import {
+  ACCEPTED_EXTENSIONS,
+  ACCEPTED_MIME_TYPES,
+  MAX_FILE_SIZE_BYTES,
+  SUPPORTED_CURRENCY_CODES,
+} from './constants';
+
+export const loginSchema = z.object({
+  email: z.string().trim().email('Enter a valid email address.'),
+  password: z.string().min(6, 'Password must be at least 6 characters.'),
+});
+
+export const signupSchema = z.object({
+  displayName: z
+    .string()
+    .trim()
+    .min(2, 'Display name must be at least 2 characters.')
+    .max(60, 'Display name must be 60 characters or fewer.'),
+  email: z.string().trim().email('Enter a valid email address.'),
+  password: z
+    .string()
+    .min(8, 'Password must be at least 8 characters.')
+    .max(128, 'Password is too long.'),
+});
+
+export const currencySchema = z.enum(
+  SUPPORTED_CURRENCY_CODES as [string, ...string[]]
+);
+
+export const userSettingsUpdateSchema = z.object({
+  default_currency: currencySchema,
+});
+
+export const receiptCreateSchema = z.object({
+  id: z.string().uuid('Invalid receipt identifier.'),
+  file_path: z.string().min(1, 'Missing storage file path.'),
+  file_name: z.string().min(1, 'Missing file name.').max(255),
+  mime_type: z.enum(ACCEPTED_MIME_TYPES),
+  file_size: z
+    .number()
+    .int()
+    .positive('File cannot be empty.')
+    .max(MAX_FILE_SIZE_BYTES, 'File exceeds the 10 MB limit.'),
+  file_hash: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/i, 'Invalid SHA-256 file hash.'),
+  duplicate_of: z.string().uuid().nullable().optional(),
+});
+
+export const dateRangeSchema = z.enum(['7d', '30d', '90d', 'all']);
+
+export const receiptIdSchema = z.object({
+  id: z.string().uuid('Invalid receipt ID.'),
+});
+
+export function validateReceiptFile(file: {
+  name: string;
+  type: string;
+  size: number;
+}): { valid: true; mimeType: (typeof ACCEPTED_MIME_TYPES)[number] } | { valid: false; reason: string } {
+  const lowerName = file.name.toLowerCase();
+  const hasValidExt = ACCEPTED_EXTENSIONS.some((ext) => lowerName.endsWith(ext));
+  const mime = file.type as (typeof ACCEPTED_MIME_TYPES)[number];
+  const hasValidMime = ACCEPTED_MIME_TYPES.includes(mime);
+
+  // Infer MIME from extension only when the browser omits file.type; reject mismatched types.
+  let resolvedMime: (typeof ACCEPTED_MIME_TYPES)[number] | null = hasValidMime ? mime : null;
+  if (!resolvedMime && !file.type && hasValidExt) {
+    if (lowerName.endsWith('.jpg') || lowerName.endsWith('.jpeg')) resolvedMime = 'image/jpeg';
+    else if (lowerName.endsWith('.png')) resolvedMime = 'image/png';
+    else if (lowerName.endsWith('.pdf')) resolvedMime = 'application/pdf';
+  }
+
+  if (!hasValidExt || !resolvedMime) {
+    return {
+      valid: false,
+      reason: 'Unsupported file type. Only JPG, PNG, and PDF files are allowed.',
+    };
+  }
+
+  if (file.size <= 0) {
+    return {
+      valid: false,
+      reason: 'File is empty (0 bytes).',
+    };
+  }
+
+  if (file.size > MAX_FILE_SIZE_BYTES) {
+    return {
+      valid: false,
+      reason: 'Exceeds 10 MB maximum file size.',
+    };
+  }
+
+  return { valid: true, mimeType: resolvedMime };
+}
