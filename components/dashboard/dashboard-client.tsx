@@ -38,6 +38,8 @@ export interface DashboardClientProps {
   initialError?: string | null;
 }
 
+const emptySubscribe = () => () => {};
+
 export function DashboardClient({
   initialReceipts,
   initialError = null,
@@ -47,11 +49,11 @@ export function DashboardClient({
   const [receipts, setReceipts] = React.useState<Receipt[]>(initialReceipts);
   const [isLoading, setIsLoading] = React.useState(false);
   const [error, setError] = React.useState<string | null>(initialError);
-  const [greeting, setGreeting] = React.useState<string>('Welcome back');
-
-  React.useEffect(() => {
-    setGreeting(getGreeting(new Date()));
-  }, []);
+  const greeting = React.useSyncExternalStore(
+    emptySubscribe,
+    () => getGreeting(new Date()),
+    () => 'Welcome back'
+  );
 
   const fetchReceipts = React.useCallback(async () => {
     setIsLoading(true);
@@ -78,13 +80,12 @@ export function DashboardClient({
     }
   }, [dateRange]);
 
-  const isFirstMount = React.useRef(true);
+  const prevDateRangeRef = React.useRef(dateRange);
   React.useEffect(() => {
-    if (isFirstMount.current) {
-      isFirstMount.current = false;
-      // Filter initial receipts locally if URL had a non-default range on SSR, else use fetched
+    if (prevDateRangeRef.current === dateRange) {
       return;
     }
+    prevDateRangeRef.current = dateRange;
     void fetchReceipts();
   }, [dateRange, fetchReceipts]);
 
@@ -228,7 +229,7 @@ export function DashboardClient({
               icon={<Wallet className="h-4 w-4" />}
               sublabel={
                 metrics.totalSpend === null
-                  ? `Target currency: ${metrics.currency} · awaiting extraction`
+                  ? 'Awaiting receipt extraction'
                   : `Across ${metrics.receiptsProcessedCount} extracted receipt(s)`
               }
             />
