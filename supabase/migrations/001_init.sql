@@ -2,6 +2,7 @@
 -- FINCOVE — Phase 1 Initial Schema, RLS Policies, Triggers & Storage Setup
 -- ============================================================================
 -- Paste and run this entire script once in the Supabase Dashboard SQL Editor.
+-- Safe to re-run (idempotent policies, triggers, indexes, and bucket upsert).
 --
 -- MANUAL DASHBOARD STEPS AFTER RUNNING THIS SQL:
 -- 1. Authentication -> Providers -> Email:
@@ -47,18 +48,21 @@ create table if not exists public.user_settings (
 
 alter table public.user_settings enable row level security;
 
+drop policy if exists "user_settings_select_own" on public.user_settings;
 create policy "user_settings_select_own"
   on public.user_settings
   for select
   to authenticated
   using (auth.uid() = user_id);
 
+drop policy if exists "user_settings_insert_own" on public.user_settings;
 create policy "user_settings_insert_own"
   on public.user_settings
   for insert
   to authenticated
   with check (auth.uid() = user_id);
 
+drop policy if exists "user_settings_update_own" on public.user_settings;
 create policy "user_settings_update_own"
   on public.user_settings
   for update
@@ -66,6 +70,7 @@ create policy "user_settings_update_own"
   using (auth.uid() = user_id)
   with check (auth.uid() = user_id);
 
+drop policy if exists "user_settings_delete_own" on public.user_settings;
 create policy "user_settings_delete_own"
   on public.user_settings
   for delete
@@ -108,6 +113,19 @@ create trigger on_auth_user_created
   for each row
   execute function public.handle_new_user();
 
+-- Backfill user_settings for any users who signed up before this migration ran
+insert into public.user_settings (user_id, display_name, default_currency)
+select
+  u.id,
+  coalesce(
+    nullif(trim(u.raw_user_meta_data ->> 'display_name'), ''),
+    nullif(split_part(coalesce(u.email, ''), '@', 1), ''),
+    'User'
+  ),
+  'INR'
+from auth.users u
+on conflict (user_id) do nothing;
+
 -- ----------------------------------------------------------------------------
 -- 2. receipts
 -- All AI extraction & currency conversion fields remain nullable so missing
@@ -149,18 +167,21 @@ create index if not exists idx_receipts_user_created_at on public.receipts(user_
 
 alter table public.receipts enable row level security;
 
+drop policy if exists "receipts_select_own" on public.receipts;
 create policy "receipts_select_own"
   on public.receipts
   for select
   to authenticated
   using (auth.uid() = user_id);
 
+drop policy if exists "receipts_insert_own" on public.receipts;
 create policy "receipts_insert_own"
   on public.receipts
   for insert
   to authenticated
   with check (auth.uid() = user_id);
 
+drop policy if exists "receipts_update_own" on public.receipts;
 create policy "receipts_update_own"
   on public.receipts
   for update
@@ -168,6 +189,7 @@ create policy "receipts_update_own"
   using (auth.uid() = user_id)
   with check (auth.uid() = user_id);
 
+drop policy if exists "receipts_delete_own" on public.receipts;
 create policy "receipts_delete_own"
   on public.receipts
   for delete
@@ -199,18 +221,21 @@ create index if not exists idx_receipt_line_items_receipt_id on public.receipt_l
 
 alter table public.receipt_line_items enable row level security;
 
+drop policy if exists "receipt_line_items_select_own" on public.receipt_line_items;
 create policy "receipt_line_items_select_own"
   on public.receipt_line_items
   for select
   to authenticated
   using (auth.uid() = user_id);
 
+drop policy if exists "receipt_line_items_insert_own" on public.receipt_line_items;
 create policy "receipt_line_items_insert_own"
   on public.receipt_line_items
   for insert
   to authenticated
   with check (auth.uid() = user_id);
 
+drop policy if exists "receipt_line_items_update_own" on public.receipt_line_items;
 create policy "receipt_line_items_update_own"
   on public.receipt_line_items
   for update
@@ -218,6 +243,7 @@ create policy "receipt_line_items_update_own"
   using (auth.uid() = user_id)
   with check (auth.uid() = user_id);
 
+drop policy if exists "receipt_line_items_delete_own" on public.receipt_line_items;
 create policy "receipt_line_items_delete_own"
   on public.receipt_line_items
   for delete
@@ -245,18 +271,21 @@ create index if not exists idx_policies_user_id on public.policies(user_id);
 
 alter table public.policies enable row level security;
 
+drop policy if exists "policies_select_own" on public.policies;
 create policy "policies_select_own"
   on public.policies
   for select
   to authenticated
   using (auth.uid() = user_id);
 
+drop policy if exists "policies_insert_own" on public.policies;
 create policy "policies_insert_own"
   on public.policies
   for insert
   to authenticated
   with check (auth.uid() = user_id);
 
+drop policy if exists "policies_update_own" on public.policies;
 create policy "policies_update_own"
   on public.policies
   for update
@@ -264,6 +293,7 @@ create policy "policies_update_own"
   using (auth.uid() = user_id)
   with check (auth.uid() = user_id);
 
+drop policy if exists "policies_delete_own" on public.policies;
 create policy "policies_delete_own"
   on public.policies
   for delete
@@ -291,18 +321,21 @@ create index if not exists idx_members_user_id on public.members(user_id);
 
 alter table public.members enable row level security;
 
+drop policy if exists "members_select_own" on public.members;
 create policy "members_select_own"
   on public.members
   for select
   to authenticated
   using (auth.uid() = user_id);
 
+drop policy if exists "members_insert_own" on public.members;
 create policy "members_insert_own"
   on public.members
   for insert
   to authenticated
   with check (auth.uid() = user_id);
 
+drop policy if exists "members_update_own" on public.members;
 create policy "members_update_own"
   on public.members
   for update
@@ -310,6 +343,7 @@ create policy "members_update_own"
   using (auth.uid() = user_id)
   with check (auth.uid() = user_id);
 
+drop policy if exists "members_delete_own" on public.members;
 create policy "members_delete_own"
   on public.members
   for delete
@@ -331,18 +365,21 @@ create index if not exists idx_split_groups_receipt_id on public.split_groups(re
 
 alter table public.split_groups enable row level security;
 
+drop policy if exists "split_groups_select_own" on public.split_groups;
 create policy "split_groups_select_own"
   on public.split_groups
   for select
   to authenticated
   using (auth.uid() = user_id);
 
+drop policy if exists "split_groups_insert_own" on public.split_groups;
 create policy "split_groups_insert_own"
   on public.split_groups
   for insert
   to authenticated
   with check (auth.uid() = user_id);
 
+drop policy if exists "split_groups_update_own" on public.split_groups;
 create policy "split_groups_update_own"
   on public.split_groups
   for update
@@ -350,6 +387,7 @@ create policy "split_groups_update_own"
   using (auth.uid() = user_id)
   with check (auth.uid() = user_id);
 
+drop policy if exists "split_groups_delete_own" on public.split_groups;
 create policy "split_groups_delete_own"
   on public.split_groups
   for delete
@@ -379,18 +417,21 @@ create index if not exists idx_split_shares_split_group_id on public.split_share
 
 alter table public.split_shares enable row level security;
 
+drop policy if exists "split_shares_select_own" on public.split_shares;
 create policy "split_shares_select_own"
   on public.split_shares
   for select
   to authenticated
   using (auth.uid() = user_id);
 
+drop policy if exists "split_shares_insert_own" on public.split_shares;
 create policy "split_shares_insert_own"
   on public.split_shares
   for insert
   to authenticated
   with check (auth.uid() = user_id);
 
+drop policy if exists "split_shares_update_own" on public.split_shares;
 create policy "split_shares_update_own"
   on public.split_shares
   for update
@@ -398,6 +439,7 @@ create policy "split_shares_update_own"
   using (auth.uid() = user_id)
   with check (auth.uid() = user_id);
 
+drop policy if exists "split_shares_delete_own" on public.split_shares;
 create policy "split_shares_delete_own"
   on public.split_shares
   for delete
@@ -423,6 +465,7 @@ set
 
 -- Restrict objects in the "receipts" bucket so each authenticated user can
 -- only read, upload, update, or delete inside their own {user_id}/ prefix.
+drop policy if exists "receipts_storage_select_own" on storage.objects;
 create policy "receipts_storage_select_own"
   on storage.objects
   for select
@@ -432,6 +475,7 @@ create policy "receipts_storage_select_own"
     and (storage.foldername(name))[1] = auth.uid()::text
   );
 
+drop policy if exists "receipts_storage_insert_own" on storage.objects;
 create policy "receipts_storage_insert_own"
   on storage.objects
   for insert
@@ -441,6 +485,7 @@ create policy "receipts_storage_insert_own"
     and (storage.foldername(name))[1] = auth.uid()::text
   );
 
+drop policy if exists "receipts_storage_update_own" on storage.objects;
 create policy "receipts_storage_update_own"
   on storage.objects
   for update
@@ -454,6 +499,7 @@ create policy "receipts_storage_update_own"
     and (storage.foldername(name))[1] = auth.uid()::text
   );
 
+drop policy if exists "receipts_storage_delete_own" on storage.objects;
 create policy "receipts_storage_delete_own"
   on storage.objects
   for delete
@@ -462,3 +508,6 @@ create policy "receipts_storage_delete_own"
     bucket_id = 'receipts'
     and (storage.foldername(name))[1] = auth.uid()::text
   );
+
+-- Refresh PostgREST schema cache immediately
+notify pgrst, 'reload schema';
