@@ -86,6 +86,7 @@ export interface ReceiptValidationInput {
   total_amount: number | null;
   original_currency: string | null;
   tax_amount: number | null;
+  subtotal?: number | null;
   category?: string | null;
   image_quality: ImageQuality | null;
   field_confidence: Partial<FieldConfidence> | null;
@@ -260,14 +261,45 @@ export function validateExtractedReceipt(
     if (pricedItems.length > 0) {
       const itemsSum = pricedItems.reduce((sum, item) => sum + item.amount, 0);
       const tolerance = Math.max(Math.abs(input.total_amount) * 0.01, 0.05);
-      const diff = Math.abs(itemsSum - input.total_amount);
 
-      if (diff > tolerance) {
+      const hasTax =
+        input.tax_amount !== null &&
+        input.tax_amount !== undefined &&
+        Number.isFinite(input.tax_amount);
+      const hasSubtotal =
+        input.subtotal !== null &&
+        input.subtotal !== undefined &&
+        Number.isFinite(input.subtotal);
+
+      const targets: number[] = [input.total_amount];
+      if (hasTax) {
+        targets.push(input.total_amount - input.tax_amount!);
+      }
+      if (hasSubtotal) {
+        targets.push(input.subtotal!);
+      }
+
+      const matchesAnyTarget = targets.some(
+        (target) => Math.abs(itemsSum - target) <= tolerance
+      );
+
+      if (!matchesAnyTarget) {
+        const comparedParts = [
+          `Line items sum to ${itemsSum.toFixed(2)}`,
+          `total is ${input.total_amount.toFixed(2)}`,
+        ];
+        if (hasTax) {
+          comparedParts.push(`tax is ${input.tax_amount!.toFixed(2)}`);
+        }
+        if (hasSubtotal) {
+          comparedParts.push(`subtotal is ${input.subtotal!.toFixed(2)}`);
+        }
+
         flags.push({
           code: 'TOTALS_MISMATCH',
           severity: 'warning',
           field: 'total_amount',
-          message: `Line items sum (${itemsSum.toFixed(2)}) and receipt total (${input.total_amount.toFixed(2)}) — totals do not match.`,
+          message: `${comparedParts.join('; ')} — totals do not match.`,
         });
       }
     }

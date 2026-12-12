@@ -142,12 +142,36 @@ describe('validateExtractedReceipt', () => {
     );
   });
 
-  it('flags line items whose sum differs from total beyond tolerance', () => {
+  it('flags line items only when sum differs from total, (total - tax), and subtotal beyond tolerance', () => {
+    // Matches (total - tax): 3780.00 + tax 264.60 = total 4044.60 -> NOT flagged
+    const matchesPreTax = validateExtractedReceipt(
+      makeValidInput({
+        total_amount: 4044.6,
+        tax_amount: 264.6,
+        line_items: [{ amount: 2000 }, { amount: 1780 }],
+      }),
+      REF_DATE
+    );
+    expect(matchesPreTax.map((f) => f.code)).not.toContain('TOTALS_MISMATCH');
+
+    // Matches extracted subtotal when present -> NOT flagged
+    const matchesSubtotal = validateExtractedReceipt(
+      makeValidInput({
+        total_amount: 4044.6,
+        tax_amount: null,
+        subtotal: 3780,
+        line_items: [{ amount: 3780 }],
+      }),
+      REF_DATE
+    );
+    expect(matchesSubtotal.map((f) => f.code)).not.toContain('TOTALS_MISMATCH');
+
+    // Mismatch: items 3000 with total 4044.60 and tax 264.60 -> MUST be flagged
     const mismatch = validateExtractedReceipt(
       makeValidInput({
-        total_amount: 100,
-        tax_amount: null,
-        line_items: [{ amount: 50 }, { amount: 40 }],
+        total_amount: 4044.6,
+        tax_amount: 264.6,
+        line_items: [{ amount: 1800 }, { amount: 1200 }],
       }),
       REF_DATE
     );
@@ -159,9 +183,12 @@ describe('validateExtractedReceipt', () => {
         }),
       ])
     );
-    expect(
-      mismatch.find((f) => f.code === 'TOTALS_MISMATCH')?.message.toLowerCase()
-    ).toContain('totals do not match');
+    const mismatchMsg =
+      mismatch.find((f) => f.code === 'TOTALS_MISMATCH')?.message ?? '';
+    expect(mismatchMsg.toLowerCase()).toContain('totals do not match');
+    expect(mismatchMsg).toContain('3000.00');
+    expect(mismatchMsg).toContain('4044.60');
+    expect(mismatchMsg).toContain('264.60');
 
     // Within 1% tolerance (100 vs 100.80) should pass
     const withinTolerance = validateExtractedReceipt(
