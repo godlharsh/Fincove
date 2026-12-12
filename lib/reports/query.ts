@@ -8,6 +8,10 @@ import {
   type PolicyViolation,
   type ReceiptPolicySummary,
 } from '@/lib/policies';
+import {
+  loadUserSplitsWorkspace,
+  type BalancesComputation,
+} from '@/lib/splits';
 
 export async function loadReportContext(
   supabase: SupabaseClient,
@@ -18,6 +22,7 @@ export async function loadReportContext(
   filters: AnalyticsFilters;
   policyByReceiptId: Record<string, ReceiptPolicySummary>;
   policyViolations: PolicyViolation[];
+  splitComputation: BalancesComputation | null;
   error: string | null;
 }> {
   const rawRange = url.searchParams.get('range');
@@ -50,6 +55,7 @@ export async function loadReportContext(
       filters: { dateRange: { key: rangeKey }, targetCurrency: 'INR', category },
       policyByReceiptId: {},
       policyViolations: [],
+      splitComputation: null,
       error:
         receiptsResult.error?.message ||
         policiesResult.error ||
@@ -74,17 +80,17 @@ export async function loadReportContext(
   };
 
   const receipts = (receiptsResult.data ?? []) as Receipt[];
-  const policyEval = await evaluateUserPolicies(
-    supabase,
-    receipts,
-    policiesResult.policies
-  );
+  const [policyEval, splitsRes] = await Promise.all([
+    evaluateUserPolicies(supabase, receipts, policiesResult.policies),
+    loadUserSplitsWorkspace(supabase, userId, targetCurrency),
+  ]);
 
   return {
     receipts,
     filters,
     policyByReceiptId: policyEval.byReceiptId,
     policyViolations: policyEval.violations,
+    splitComputation: splitsRes.data?.computation ?? null,
     error: null,
   };
 }

@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { createClient } from '@/lib/supabase/server';
 import { evaluateUserPolicies, loadUserPolicies } from '@/lib/policies';
+import { loadUserSplitsWorkspace } from '@/lib/splits';
 import {
   AssistantError,
   checkAssistantRateLimit,
@@ -93,11 +94,10 @@ export async function POST(request: Request) {
       .trim()
       .toUpperCase();
     const receipts = (receiptsRes.data ?? []) as Receipt[];
-    const evaluation = await evaluateUserPolicies(
-      supabase,
-      receipts,
-      policiesRes.policies
-    );
+    const [evaluation, splitsRes] = await Promise.all([
+      evaluateUserPolicies(supabase, receipts, policiesRes.policies),
+      loadUserSplitsWorkspace(supabase, user.id, targetCurrency),
+    ]);
 
     const result = await runAssistantTurn({
       message: parsed.data.message,
@@ -106,6 +106,7 @@ export async function POST(request: Request) {
         receipts,
         policies: policiesRes.policies,
         evaluation,
+        splitComputation: splitsRes.data?.computation ?? null,
         targetCurrency,
       },
     });

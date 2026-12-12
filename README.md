@@ -24,7 +24,7 @@ Individuals and small teams often lose track of receipts scattered across emails
 upload → validation → AI extraction → review → conversion → storage → analytics/reports
 ```
 
-Phase 4B-2 adds the grounded **AI Spending Assistant** (`/assistant`) powered by Gemini function calling, read-only `lib/analytics` and `lib/policies` tools, strict placeholder number verification, and direct receipt citations while keeping Split Expenses for Phase 5.
+Phase 5A completes FINCOVE with **expense splitting** (`/splits`), adding member management, equal/custom splits with deterministic largest-remainder rounding, net balances, greedy settle-up transfers, and Reports/AI Assistant integration.
 
 ## AI Extraction
 
@@ -75,6 +75,14 @@ Phase 4B-2 adds the grounded **AI Spending Assistant** (`/assistant`) powered by
 - **Placeholder numbers guard:** The model writes answers using `{{placeholder}}` tokens substituted by the server. Any leftover placeholder or ungrounded numeric figure triggers a single regeneration and, if still invalid, falls back to a deterministic server-built summary.
 - **Receipt citations & limits:** Every answer states the interpreted date range and basis and links directly to underlying receipts (plus `/receipts` with matching filters). Requests are rate-limited (15/min/user), time-bounded (40s), treat receipt text strictly as untrusted data against prompt injection, and keep recent chat turns in client state only.
 
+## Expense Splitting
+
+- **Members (`/splits`):** Auto-creates a self member (`Me` / user's display name) on first use; supports adding, renaming, and deleting members (deletion is blocked when a member is referenced as a payer or participant on any existing split).
+- **Equal & custom splits:** Only `confirmed` receipts with a valid positive `converted_amount` can be split. Equal splits divide `converted_amount` in the target currency; custom splits accept participant amounts in the receipt's original currency (validated to sum exactly to the receipt total) and derive proportional shares in the target currency without overwriting original amounts.
+- **Largest-remainder rounding (`lib/splits`):** All share, balance, and settlement math runs in exact BigInt minor units (`allocateLargestRemainder`), distributing indivisible remainders deterministically so per-member shares always sum to the exact receipt amount and net balances always sum to `0.00`.
+- **Balances & settle-up:** `computeBalances` credits each payer and debits each participant across active splits; `settleUp` greedily pairs the largest creditor and debtor into minimal `"A pays B amount"` transfers.
+- **Needs-attention behavior:** If a split receipt is edited or re-converted, equal splits recompute automatically; custom splits recompute proportionally if the original total still matches, or are flagged `needs_attention` (excluded from balances and surfaced on `/splits` and the receipt's review screen) without silently modifying entered shares.
+
 ## Tech Stack
 
 - **Framework:** Next.js 16 (App Router), React 19, TypeScript (strict)
@@ -106,6 +114,7 @@ Phase 4B-2 adds the grounded **AI Spending Assistant** (`/assistant`) powered by
    1. `supabase/migrations/001_init.sql`
    2. `supabase/migrations/002_extraction.sql`
    3. `supabase/migrations/003_conversion.sql`
+   4. `supabase/migrations/005_splits.sql`
 
 4. **Run tests & development server**
 

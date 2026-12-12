@@ -6,11 +6,13 @@ import { buildDashboardMetrics } from '@/lib/dashboard';
 import { getSpendingSummary } from '@/lib/analytics';
 import type { PolicyViolation, ReceiptPolicySummary } from '@/lib/policies';
 import {
+  generateBalancesCsv,
   generateDetailedReceiptsCsv,
   generateExpenseReportPdf,
   generateSummaryCsv,
   sanitizeCsvCell,
 } from '../index';
+import type { BalancesComputation } from '@/lib/splits';
 
 function makeReceipt(overrides: Partial<Receipt>): Receipt {
   return {
@@ -137,11 +139,60 @@ describe('lib/reports', () => {
         unevaluated: [],
       },
     };
+    const splitComp: BalancesComputation = {
+      balances: [
+        {
+          member_id: 'm-1',
+          name: 'Alice',
+          email: null,
+          is_self: true,
+          paid_total: 1450.25,
+          share_total: 725.13,
+          net_balance: 725.12,
+          net_minor: BigInt(72512),
+          currency: 'INR',
+        },
+        {
+          member_id: 'm-2',
+          name: 'Bob',
+          email: null,
+          is_self: false,
+          paid_total: 0,
+          share_total: 725.12,
+          net_balance: -725.12,
+          net_minor: BigInt(-72512),
+          currency: 'INR',
+        },
+      ],
+      transfers: [
+        {
+          from_member_id: 'm-2',
+          from_name: 'Bob',
+          to_member_id: 'm-1',
+          to_name: 'Alice',
+          amount: 725.12,
+          amount_minor: BigInt(72512),
+          currency: 'INR',
+        },
+      ],
+      activeSplitCount: 1,
+      needsAttentionCount: 0,
+      includedReceiptIds: ['22222222-2222-2222-2222-222222222222'],
+      targetCurrency: 'INR',
+    };
+    const balancesCsv = generateBalancesCsv(splitComp);
+    expect(balancesCsv.csv.startsWith('\uFEFF')).toBe(true);
+    expect(balancesCsv.csv).toContain('Bob,Alice,725.12,INR');
+
     const detailedCsv = generateDetailedReceiptsCsv(receipts, filters, policyMap);
     const summaryCsv = generateSummaryCsv(receipts, filters);
-    const pdf = await generateExpenseReportPdf(receipts, filters, '2026-12-12', [
-      sampleViolation,
-    ]);
+    const pdf = await generateExpenseReportPdf(
+      receipts,
+      filters,
+      '2026-12-12',
+      [sampleViolation],
+      splitComp
+    );
 
     const expectedTotal = 5072.05;
     expect(dashboard.confirmedSpend).toBe(expectedTotal);

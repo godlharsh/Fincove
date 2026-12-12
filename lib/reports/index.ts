@@ -2,6 +2,7 @@ export {
   sanitizeCsvCell,
   generateDetailedReceiptsCsv,
   generateSummaryCsv,
+  generateBalancesCsv,
   type CsvExportResult,
 } from './csv';
 

@@ -21,6 +21,7 @@ import {
   Save,
   RefreshCw,
   ShieldAlert,
+  Split,
 } from 'lucide-react';
 import { PageHeader } from '@/components/ui/page-header';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -40,10 +41,17 @@ import {
   evaluatePolicies,
   type ReceiptPolicySummary,
 } from '@/lib/policies';
+import {
+  checkSplitNeedsAttention,
+  type SplitGroupWithShares,
+  type SplitsWorkspaceData,
+} from '@/lib/splits';
+import { SplitReceiptDialog } from '@/components/splits/split-receipt-dialog';
 import { formatCurrency, formatFileSize, formatShortDate } from '@/lib/format';
 import type {
   FieldConfidence,
   Json,
+  Member,
   Policy,
   Receipt,
   ReceiptLineItem,
@@ -64,6 +72,8 @@ export interface ReceiptReviewClientProps {
   initialReceipt: ReceiptWithUrl;
   initialPolicies: Policy[];
   initialPolicySummary: ReceiptPolicySummary;
+  initialMembers?: Member[];
+  initialSplit?: SplitGroupWithShares | null;
   defaultCurrency: string;
   prevReceiptId: string | null;
   nextReceiptId: string | null;
@@ -106,6 +116,8 @@ export function ReceiptReviewClient({
   initialReceipt,
   initialPolicies,
   initialPolicySummary,
+  initialMembers = [],
+  initialSplit = null,
   defaultCurrency,
   prevReceiptId,
   nextReceiptId,
@@ -114,6 +126,10 @@ export function ReceiptReviewClient({
   const { toast } = useToast();
 
   const [receipt, setReceipt] = React.useState<ReceiptWithUrl>(initialReceipt);
+  const [members, setMembers] = React.useState<Member[]>(initialMembers);
+  const [currentSplit, setCurrentSplit] =
+    React.useState<SplitGroupWithShares | null>(initialSplit);
+  const [splitDialogOpen, setSplitDialogOpen] = React.useState(false);
   const [policySummary, setPolicySummary] =
     React.useState<ReceiptPolicySummary>(initialPolicySummary);
   const [merchant, setMerchant] = React.useState(initialReceipt.merchant ?? '');
@@ -585,6 +601,22 @@ export function ReceiptReviewClient({
             >
               Next
             </Button>
+            {receipt.status === 'confirmed' &&
+              receipt.converted_amount !== null &&
+              Number(receipt.converted_amount) > 0 && (
+                <Button
+                  variant={currentSplit?.needs_attention ? 'primary' : 'outline'}
+                  size="sm"
+                  onClick={() => setSplitDialogOpen(true)}
+                  leftIcon={<Split className="h-3.5 w-3.5" />}
+                >
+                  {currentSplit
+                    ? currentSplit.needs_attention
+                      ? 'Fix split'
+                      : 'Edit split'
+                    : 'Split this expense'}
+                </Button>
+              )}
           </div>
         }
       />
@@ -1106,9 +1138,29 @@ export function ReceiptReviewClient({
           {/* Live Validation Flags & Confirmation Actions */}
           <Card>
             <CardHeader className="pb-2">
-              <CardTitle>Validation & confirmation</CardTitle>
+              <CardTitle>Validation &amp; confirmation</CardTitle>
             </CardHeader>
             <CardContent className="space-y-4">
+              {currentSplit &&
+                checkSplitNeedsAttention(receipt, currentSplit).needsAttention && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-[#FDE68A] bg-[#FFFBEB] px-3 py-2.5 text-xs text-[#92400E]">
+                    <span className="flex items-center gap-2">
+                      <AlertTriangle className="h-4 w-4 shrink-0 text-[var(--color-warning)]" />
+                      <span>
+                        <strong>Split needs attention:</strong>{' '}
+                        {checkSplitNeedsAttention(receipt, currentSplit).reason}
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setSplitDialogOpen(true)}
+                      className="font-semibold underline cursor-pointer"
+                    >
+                      Review split
+                    </button>
+                  </div>
+                )}
+
               {liveFlags.length === 0 ? (
                 <div className="flex items-center gap-2 rounded-[8px] border border-[#A7F3D0] bg-[#ECFDF5] px-3 py-2.5 text-xs text-[#065F46]">
                   <CheckCircle2 className="h-4 w-4 shrink-0 text-[var(--color-success)]" />
@@ -1278,6 +1330,25 @@ export function ReceiptReviewClient({
           </Card>
         </div>
       </div>
+      <SplitReceiptDialog
+        open={splitDialogOpen}
+        onClose={() => setSplitDialogOpen(false)}
+        receipt={receipt}
+        members={members}
+        existingSplit={currentSplit}
+        onMembersChanged={setMembers}
+        onSaved={(workspace?: SplitsWorkspaceData) => {
+          if (workspace) {
+            setMembers(workspace.members);
+            setCurrentSplit(
+              workspace.splits.find((s) => s.receipt_id === receipt.id) ?? null
+            );
+          } else {
+            setCurrentSplit(null);
+          }
+          router.refresh();
+        }}
+      />
     </div>
   );
 }

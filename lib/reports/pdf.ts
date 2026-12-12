@@ -6,6 +6,7 @@ import fontkit from '@pdf-lib/fontkit';
 import type { Receipt } from '@/types/database';
 import type { AnalyticsFilters } from '@/types';
 import type { PolicyViolation } from '@/lib/policies';
+import type { BalancesComputation } from '@/lib/splits';
 import {
   getDateRangeLabel,
   getLocalTodayIsoDate,
@@ -295,7 +296,8 @@ export async function generateExpenseReportPdf(
   receipts: Receipt[],
   filters: AnalyticsFilters,
   generatedDate: string = getLocalTodayIsoDate(),
-  policyViolations: PolicyViolation[] = []
+  policyViolations: PolicyViolation[] = [],
+  splitComputation?: BalancesComputation | null
 ): Promise<PdfExportResult> {
   const partitioned = partitionReceipts(receipts, filters);
   if (partitioned.included.length > MAX_PDF_RECEIPT_ROWS) {
@@ -343,6 +345,17 @@ export async function generateExpenseReportPdf(
         : '',
     ]),
     ...includedViolations.flatMap((v) => [v.policy_name, v.reason]),
+    ...(splitComputation?.balances.flatMap((b) => [
+      b.name,
+      formatCurrency(b.paid_total, b.currency),
+      formatCurrency(b.share_total, b.currency),
+      formatCurrency(Math.abs(b.net_balance), b.currency),
+    ]) ?? []),
+    ...(splitComputation?.transfers.flatMap((t) => [
+      t.from_name,
+      t.to_name,
+      formatCurrency(t.amount, t.currency),
+    ]) ?? []),
   ];
   const fonts = await createFontRegistry(doc, sampleTexts);
 
@@ -841,6 +854,96 @@ export async function generateExpenseReportPdf(
         });
       });
       y -= vRowHeight;
+    }
+  }
+
+  // Section 6: Split Summary (only when active splits exist)
+  if (splitComputation && splitComputation.activeSplitCount > 0) {
+    y -= 14;
+    drawSectionHeading('Split Summary');
+
+    for (const b of splitComputation.balances) {
+      ensureSpace(18);
+      const netStr =
+        b.net_minor > BigInt(0)
+          ? `+${formatCurrency(b.net_balance, b.currency)} (owed)`
+          : b.net_minor < BigInt(0)
+            ? `-${formatCurrency(Math.abs(b.net_balance), b.currency)} (owes)`
+            : formatCurrency(0, b.currency);
+
+      drawText(page, b.name, {
+        x: MARGIN_X + 6,
+        y,
+        size: 9,
+        slots: fonts.bold,
+        color: NAVY,
+        maxWidth: 160,
+      });
+      drawText(
+        page,
+        `Paid ${formatCurrency(b.paid_total, b.currency)} · Share ${formatCurrency(b.share_total, b.currency)}`,
+        {
+          x: MARGIN_X + 350,
+          y,
+          size: 8.5,
+          slots: fonts.regular,
+          color: SLATE,
+          align: 'right',
+        }
+      );
+      drawText(page, netStr, {
+        x: PAGE_WIDTH - MARGIN_X - 6,
+        y,
+        size: 9,
+        slots: fonts.bold,
+        color: NAVY,
+        align: 'right',
+      });
+      y -= 16;
+    }
+
+    y -= 6;
+    ensureSpace(24);
+    drawText(page, 'Who owes whom:', {
+      x: MARGIN_X + 6,
+      y,
+      size: 9,
+      slots: fonts.bold,
+      color: NAVY,
+    });
+    y -= 15;
+
+    if (splitComputation.transfers.length === 0) {
+      ensureSpace(16);
+      drawText(page, 'All split balances are settled.', {
+        x: MARGIN_X + 12,
+        y,
+        size: 8.5,
+        slots: fonts.regular,
+        color: SLATE,
+      });
+      y -= 16;
+    } else {
+      for (const t of splitComputation.transfers) {
+        ensureSpace(16);
+        drawText(page, `${t.from_name} pays ${t.to_name}`, {
+          x: MARGIN_X + 12,
+          y,
+          size: 8.5,
+          slots: fonts.regular,
+          color: NAVY,
+          maxWidth: 340,
+        });
+        drawText(page, formatCurrency(t.amount, t.currency), {
+          x: PAGE_WIDTH - MARGIN_X - 6,
+          y,
+          size: 9,
+          slots: fonts.bold,
+          color: TEAL,
+          align: 'right',
+        });
+        y -= 15;
+      }
     }
   }
 

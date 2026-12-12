@@ -49,14 +49,16 @@ import type { ReceiptPolicySummary } from '@/lib/policies';
 export interface ReportsClientProps {
   initialReceipts: Receipt[];
   initialPolicyByReceiptId?: Record<string, ReceiptPolicySummary>;
+  hasSplits?: boolean;
   initialError?: string | null;
 }
 
-type ExportKind = 'detailed-csv' | 'summary-csv' | 'pdf';
+type ExportKind = 'detailed-csv' | 'summary-csv' | 'balances-csv' | 'pdf';
 
 export function ReportsClient({
   initialReceipts,
   initialPolicyByReceiptId = {},
+  hasSplits = false,
   initialError = null,
 }: ReportsClientProps) {
   const { toast } = useToast();
@@ -162,6 +164,10 @@ export function ReportsClient({
         params.set('type', 'summary');
         return `/api/reports/csv?${params.toString()}`;
       }
+      if (kind === 'balances-csv') {
+        params.set('type', 'balances');
+        return `/api/reports/csv?${params.toString()}`;
+      }
       return `/api/reports/pdf?${params.toString()}`;
     },
     [dateRange, customFrom, customTo, selectedCategory]
@@ -189,7 +195,9 @@ export function ReportsClient({
             ? 'fincove-expense-report.pdf'
             : kind === 'summary-csv'
               ? 'fincove-summary.csv'
-              : 'fincove-receipts.csv';
+              : kind === 'balances-csv'
+                ? 'fincove-split-balances.csv'
+                : 'fincove-receipts.csv';
         const filename = match?.[1] || fallbackName;
 
         const objectUrl = URL.createObjectURL(blob);
@@ -336,6 +344,21 @@ export function ReportsClient({
               leftIcon={<Download className="h-4 w-4" />}
             >
               Summary CSV
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={!hasSplits || downloading !== null}
+              isLoading={downloading === 'balances-csv'}
+              onClick={() => void handleDownload('balances-csv')}
+              leftIcon={<FileSpreadsheet className="h-4 w-4" />}
+              title={
+                hasSplits
+                  ? 'Download split member balances CSV'
+                  : 'Split a confirmed receipt first'
+              }
+            >
+              Balances CSV
             </Button>
             <Button
               variant="primary"

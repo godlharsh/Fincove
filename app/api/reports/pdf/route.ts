@@ -16,7 +16,7 @@ export async function GET(request: Request) {
     }
 
     const url = new URL(request.url);
-    const { receipts, filters, policyViolations, error } =
+    const { receipts, filters, policyViolations, splitComputation, error } =
       await loadReportContext(supabase, user.id, url);
 
     if (error) {
@@ -27,7 +27,8 @@ export async function GET(request: Request) {
       receipts,
       filters,
       undefined,
-      policyViolations
+      policyViolations,
+      splitComputation
     );
     if (result.rowCount === 0) {
       return NextResponse.json(

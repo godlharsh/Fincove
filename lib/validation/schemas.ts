@@ -289,3 +289,80 @@ export const policyUpsertSchema = z
 export const policyToggleSchema = z.object({
   is_active: z.boolean(),
 });
+
+export const memberIdSchema = z.object({
+  id: z.string().uuid('Invalid member ID.'),
+});
+
+export const memberUpsertSchema = z.object({
+  name: z
+    .string()
+    .trim()
+    .min(1, 'Member name is required.')
+    .max(60, 'Member name must be 60 characters or fewer.'),
+  email: z
+    .string()
+    .trim()
+    .max(120, 'Email is too long.')
+    .nullable()
+    .optional()
+    .transform((v) => (v && v.length > 0 ? v : null))
+    .refine(
+      (v) => v === null || z.string().email().safeParse(v).success,
+      'Enter a valid email address.'
+    ),
+});
+
+export const splitUpsertSchema = z
+  .object({
+    receipt_id: z.string().uuid('Invalid receipt ID.'),
+    paid_by_member_id: z.string().uuid('Select who paid for this receipt.'),
+    split_mode: z.enum(['equal', 'custom']),
+    notes: z
+      .string()
+      .trim()
+      .max(300, 'Notes must be 300 characters or fewer.')
+      .nullable()
+      .optional()
+      .transform((v) => (v && v.length > 0 ? v : null)),
+    participants: z
+      .array(
+        z.object({
+          member_id: z.string().uuid('Invalid participant ID.'),
+          share_amount: z
+            .number()
+            .finite('Share amount must be finite.')
+            .nonnegative('Share amount cannot be negative.')
+            .nullable()
+            .optional(),
+        })
+      )
+      .min(1, 'Select at least one participant.'),
+  })
+  .superRefine((val, ctx) => {
+    const ids = new Set<string>();
+    for (const p of val.participants) {
+      if (ids.has(p.member_id)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['participants'],
+          message: 'Duplicate participants are not allowed.',
+        });
+        break;
+      }
+      ids.add(p.member_id);
+    }
+
+    if (val.split_mode === 'custom') {
+      for (let i = 0; i < val.participants.length; i += 1) {
+        const amt = val.participants[i].share_amount;
+        if (amt === null || amt === undefined || !Number.isFinite(amt) || amt < 0) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['participants', i, 'share_amount'],
+            message: 'Enter a non-negative share amount for every participant.',
+          });
+        }
+      }
+    }
+  });

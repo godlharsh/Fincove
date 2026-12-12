@@ -20,6 +20,7 @@ import {
   CheckCircle2,
   ClipboardEdit,
   ShieldAlert,
+  Split,
   X,
 } from 'lucide-react';
 import { PageHeader } from '@/components/ui/page-header';
@@ -41,17 +42,22 @@ import {
 } from '@/lib/format';
 import type {
   FieldConfidence,
+  Member,
   Receipt,
   ReceiptLineItem,
   ValidationFlag,
 } from '@/types/database';
 import type { ReceiptWithUrl } from '@/types';
 import type { ReceiptPolicySummary, WorkspacePolicyEvaluation } from '@/lib/policies';
+import type { SplitGroupWithShares, SplitsWorkspaceData } from '@/lib/splits';
+import { SplitReceiptDialog } from '@/components/splits/split-receipt-dialog';
 import { cn } from '@/lib/cn';
 
 export interface ReceiptsClientProps {
   initialReceipts: ReceiptWithUrl[];
   initialPolicyByReceiptId?: Record<string, ReceiptPolicySummary>;
+  initialMembers?: Member[];
+  initialSplits?: SplitGroupWithShares[];
   initialError?: string | null;
 }
 
@@ -81,11 +87,23 @@ function getFlagSummary(flags: ValidationFlag[] | null) {
 export function ReceiptsClient({
   initialReceipts,
   initialPolicyByReceiptId = {},
+  initialMembers = [],
+  initialSplits = [],
   initialError = null,
 }: ReceiptsClientProps) {
   const router = useRouter();
   const searchParams = useSearchParams();
   const { toast } = useToast();
+
+  const [members, setMembers] = React.useState<Member[]>(initialMembers);
+  const [splits, setSplits] = React.useState<SplitGroupWithShares[]>(initialSplits);
+  const [splitTargetReceipt, setSplitTargetReceipt] =
+    React.useState<ReceiptWithUrl | null>(null);
+
+  const splitByReceiptId = React.useMemo(
+    () => new Map(splits.map((s) => [s.receipt_id, s])),
+    [splits]
+  );
 
   const categoryFilter = searchParams.get('category')?.trim() || '';
   const merchantFilter = searchParams.get('merchant')?.trim() || '';
@@ -499,6 +517,8 @@ export function ReceiptsClient({
             </Badge>
           );
 
+        const existingSplit = splitByReceiptId.get(row.id);
+
         return (
           <div className="flex flex-wrap items-center gap-1.5">
             {flagBadge}
@@ -507,6 +527,9 @@ export function ReceiptsClient({
                 <ShieldAlert className="h-3 w-3" />
                 {policyCount} policy
               </Badge>
+            )}
+            {existingSplit?.needs_attention && (
+              <Badge variant="warning">Split attention</Badge>
             )}
           </div>
         );
@@ -555,6 +578,19 @@ export function ReceiptsClient({
                 Review
               </Button>
             </Link>
+            {row.status === 'confirmed' &&
+              row.converted_amount !== null &&
+              Number(row.converted_amount) > 0 && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setSplitTargetReceipt(row)}
+                  className="min-h-[40px]"
+                  leftIcon={<Split className="h-3.5 w-3.5" />}
+                >
+                  {splitByReceiptId.has(row.id) ? 'Edit split' : 'Split'}
+                </Button>
+              )}
             <Button
               variant="ghost"
               size="sm"
@@ -1180,6 +1216,33 @@ export function ReceiptsClient({
           </div>
         )}
       </Dialog>
+      {/* Split Receipt Dialog */}
+      <SplitReceiptDialog
+        open={Boolean(splitTargetReceipt)}
+        onClose={() => setSplitTargetReceipt(null)}
+        receipt={splitTargetReceipt}
+        members={members}
+        existingSplit={
+          splitTargetReceipt
+            ? (splitByReceiptId.get(splitTargetReceipt.id) ?? null)
+            : null
+        }
+        onMembersChanged={setMembers}
+        onSaved={(workspace?: SplitsWorkspaceData) => {
+          if (workspace) {
+            setMembers(workspace.members);
+            setSplits(workspace.splits);
+          } else {
+            void fetch('/api/splits', { cache: 'no-store' })
+              .then((r) => r.json())
+              .then((d: SplitsWorkspaceData) => {
+                if (d?.members) setMembers(d.members);
+                if (d?.splits) setSplits(d.splits);
+              })
+              .catch(() => {});
+          }
+        }}
+      />
     </div>
   );
 }

@@ -3,6 +3,7 @@ import { createClient } from '@/lib/supabase/server';
 import { getAuthenticatedUserContext } from '@/lib/supabase/user-context';
 import { receiptIdSchema } from '@/lib/validation';
 import { evaluateUserPolicies, loadUserPolicies } from '@/lib/policies';
+import { loadUserSplitsWorkspace } from '@/lib/splits';
 import { ReceiptReviewClient } from '@/components/review/receipt-review-client';
 import type { Receipt, ReceiptLineItem } from '@/types/database';
 import type { ReceiptWithUrl } from '@/types';
@@ -37,7 +38,13 @@ export default async function ReceiptReviewPage({
     notFound();
   }
 
-  const [signedResult, lineItemsResult, queueResult, dupResult, policiesRes] =
+  const targetCurrency = (
+    ctx.settings.default_currency || 'INR'
+  )
+    .trim()
+    .toUpperCase();
+
+  const [signedResult, lineItemsResult, queueResult, dupResult, policiesRes, splitsRes] =
     await Promise.all([
       supabase.storage.from('receipts').createSignedUrl(receipt.file_path, 3600),
       supabase
@@ -66,7 +73,11 @@ export default async function ReceiptReviewPage({
             }>()
         : Promise.resolve({ data: null }),
       loadUserPolicies(supabase, ctx.user.id),
+      loadUserSplitsWorkspace(supabase, ctx.user.id, targetCurrency),
     ]);
+
+  const initialSplit =
+    splitsRes.data?.splits.find((s) => s.receipt_id === receipt.id) ?? null;
 
   const policyEvaluation = await evaluateUserPolicies(
     supabase,
@@ -105,7 +116,9 @@ export default async function ReceiptReviewPage({
       initialReceipt={fullReceipt}
       initialPolicies={policiesRes.policies}
       initialPolicySummary={initialPolicySummary}
-      defaultCurrency={ctx.settings.default_currency || 'INR'}
+      initialMembers={splitsRes.data?.members ?? []}
+      initialSplit={initialSplit}
+      defaultCurrency={targetCurrency}
       prevReceiptId={prevReceiptId}
       nextReceiptId={nextReceiptId}
     />

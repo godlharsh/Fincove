@@ -10,6 +10,7 @@ import {
 } from '@/lib/validation';
 import { computeReceiptConversion } from '@/lib/fx';
 import { evaluateUserPolicies, loadUserPolicies } from '@/lib/policies';
+import { syncReceiptSplitAttention } from '@/lib/splits';
 import type {
   Json,
   Receipt,
@@ -429,11 +430,14 @@ export async function PATCH(
       unevaluated: [],
     };
 
+    await syncReceiptSplitAttention(supabase, user.id, updatedReceipt);
+
     revalidatePath('/');
     revalidatePath('/receipts');
     revalidatePath('/review');
     revalidatePath('/policies');
     revalidatePath('/reports');
+    revalidatePath('/splits');
     revalidatePath(`/receipts/${existing.id}/review`);
 
     return NextResponse.json({

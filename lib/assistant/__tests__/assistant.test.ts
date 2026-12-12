@@ -8,6 +8,7 @@ import {
   spendingByMerchant,
 } from '@/lib/analytics';
 import { evaluatePolicies } from '@/lib/policies';
+import { computeBalances, type SplitGroupWithShares } from '@/lib/splits';
 import { applyPlaceholderGuard } from '../guard';
 import { executeAssistantTool, type AssistantToolContext } from '../tools';
 
@@ -172,6 +173,75 @@ describe('lib/assistant', () => {
     if (policyRes.ok) {
       expect(policyRes.execution.tokenMap['policy.violation_count']).toBe('1');
       expect(policyRes.execution.receiptIds).toEqual(['r-2']);
+    }
+
+    const alice = {
+      id: 'm-a',
+      user_id: 'u-1',
+      name: 'Alice',
+      email: null,
+      is_self: true,
+      created_at: '2026-12-01T00:00:00Z',
+    };
+    const bob = {
+      id: 'm-b',
+      user_id: 'u-1',
+      name: 'Bob',
+      email: null,
+      is_self: false,
+      created_at: '2026-12-01T00:00:00Z',
+    };
+    const split: SplitGroupWithShares = {
+      id: 'sg-1',
+      user_id: 'u-1',
+      receipt_id: 'r-1',
+      paid_by_member_id: alice.id,
+      split_mode: 'equal',
+      needs_attention: false,
+      original_total_snapshot: 450,
+      notes: null,
+      created_at: '2026-12-01T00:00:00Z',
+      updated_at: '2026-12-01T00:00:00Z',
+      shares: [
+        {
+          id: 'sh-1',
+          user_id: 'u-1',
+          split_group_id: 'sg-1',
+          member_id: alice.id,
+          share_amount: null,
+          share_percentage: 50,
+          is_settled: false,
+          created_at: '2026-12-01T00:00:00Z',
+        },
+        {
+          id: 'sh-2',
+          user_id: 'u-1',
+          split_group_id: 'sg-1',
+          member_id: bob.id,
+          share_amount: null,
+          share_percentage: 50,
+          is_settled: false,
+          created_at: '2026-12-01T00:00:00Z',
+        },
+      ],
+    };
+    const splitComp = computeBalances(
+      FIXTURE_RECEIPTS,
+      [split],
+      [alice, bob],
+      'INR'
+    );
+    const splitRes = executeAssistantTool(
+      'get_split_balances',
+      {},
+      { ...ctx, splitComputation: splitComp }
+    );
+    expect(splitRes.ok).toBe(true);
+    if (splitRes.ok) {
+      expect(splitRes.execution.tokenMap['split.transfer.0.from']).toBe('Bob');
+      expect(splitRes.execution.tokenMap['split.transfer.0.to']).toBe('Alice');
+      expect(splitRes.execution.tokenMap['split.transfer.0.amount']).toBe('₹225.00');
+      expect(splitRes.execution.receiptIds).toEqual(['r-1']);
     }
   });
 

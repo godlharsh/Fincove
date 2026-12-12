@@ -125,6 +125,7 @@ export interface Member {
   user_id: string;
   name: string;
   email: string | null;
+  is_self: boolean;
   created_at: string;
 }
 
@@ -132,7 +133,10 @@ export interface SplitGroup {
   id: string;
   user_id: string;
   receipt_id: string;
+  paid_by_member_id: string | null;
   split_mode: SplitMode;
+  needs_attention: boolean;
+  original_total_snapshot: number | null;
   notes: string | null;
   created_at: string;
   updated_at: string;

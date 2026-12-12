@@ -12,6 +12,7 @@ import {
 } from '@/lib/analytics';
 import { RECEIPT_CATEGORIES } from '@/lib/validation/schemas';
 import type { WorkspacePolicyEvaluation } from '@/lib/policies';
+import type { BalancesComputation } from '@/lib/splits';
 import { formatCurrency } from '@/lib/format';
 import type {
   AssistantFigure,
@@ -27,6 +28,7 @@ export const ASSISTANT_TOOL_NAMES = [
   'list_receipts',
   'get_policy_violations',
   'compare_periods',
+  'get_split_balances',
 ] as const;
 
 export type AssistantToolName = (typeof ASSISTANT_TOOL_NAMES)[number];
@@ -233,6 +235,15 @@ export const ASSISTANT_FUNCTION_DECLARATIONS: FunctionDeclaration[] = [
       required: ['start_a', 'end_a', 'start_b', 'end_b'],
     },
   },
+  {
+    name: 'get_split_balances',
+    description:
+      'Get member split balances (paid, share, net balance) and who-owes-whom settle-up transfers across confirmed split receipts.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {},
+    },
+  },
 ];
 
 function buildDateRangeFilter(
@@ -281,6 +292,7 @@ export interface AssistantToolContext {
   receipts: Receipt[];
   policies: Policy[];
   evaluation: WorkspacePolicyEvaluation;
+  splitComputation?: BalancesComputation | null;
   targetCurrency: string;
 }
 
@@ -1083,6 +1095,131 @@ export function executeAssistantTool(
         },
         deterministicSummary,
         filterQuery: buildFilterQuery({ category, receiptIds }),
+      },
+    };
+  }
+
+  if (rawName === 'get_split_balances') {
+    const parsed = getPolicyViolationsArgsSchema.safeParse(rawArgs ?? {});
+    if (!parsed.success) {
+      return { ok: false, error: 'Invalid arguments for get_split_balances.' };
+    }
+
+    const comp = ctx.splitComputation ?? {
+      balances: [],
+      transfers: [],
+      activeSplitCount: 0,
+      needsAttentionCount: 0,
+      includedReceiptIds: [],
+      targetCurrency,
+    };
+
+    const workspaceExcluded = partitionReceipts(receipts, {
+      dateRange: { key: 'all' },
+      targetCurrency,
+    }).excludedSummary;
+
+    const tokenMap: Record<string, string> = {
+      'split.active_count': String(comp.activeSplitCount),
+      'split.needs_attention_count': String(comp.needsAttentionCount),
+      'split.transfer_count': String(comp.transfers.length),
+      'excluded.awaiting_review': String(workspaceExcluded.awaitingReviewCount),
+      'excluded.conversion_failed': String(workspaceExcluded.conversionFailedCount),
+      'excluded.total': String(workspaceExcluded.totalExcluded),
+    };
+
+    const balanceHints = comp.balances.map((b, idx) => {
+      const paidStr = formatCurrency(b.paid_total, b.currency);
+      const shareStr = formatCurrency(b.share_total, b.currency);
+      const netStr =
+        b.net_minor > BigInt(0)
+          ? `+${formatCurrency(b.net_balance, b.currency)} (is owed)`
+          : b.net_minor < BigInt(0)
+            ? `-${formatCurrency(Math.abs(b.net_balance), b.currency)} (owes)`
+            : formatCurrency(0, b.currency);
+
+      tokenMap[`split.balance.${idx}.name`] = b.name;
+      tokenMap[`split.balance.${idx}.paid`] = paidStr;
+      tokenMap[`split.balance.${idx}.share`] = shareStr;
+      tokenMap[`split.balance.${idx}.net`] = netStr;
+
+      return {
+        member_label: b.name,
+        placeholders: {
+          name: `{{split.balance.${idx}.name}}`,
+          paid: `{{split.balance.${idx}.paid}}`,
+          share: `{{split.balance.${idx}.share}}`,
+          net_balance: `{{split.balance.${idx}.net}}`,
+        },
+      };
+    });
+
+    const transferHints = comp.transfers.map((t, idx) => {
+      const amtStr = formatCurrency(t.amount, t.currency);
+      tokenMap[`split.transfer.${idx}.from`] = t.from_name;
+      tokenMap[`split.transfer.${idx}.to`] = t.to_name;
+      tokenMap[`split.transfer.${idx}.amount`] = amtStr;
+      return {
+        from: t.from_name,
+        to: t.to_name,
+        placeholders: {
+          from: `{{split.transfer.${idx}.from}}`,
+          to: `{{split.transfer.${idx}.to}}`,
+          amount: `{{split.transfer.${idx}.amount}}`,
+        },
+      };
+    });
+
+    const deterministicSummary =
+      comp.activeSplitCount === 0
+        ? 'No confirmed split receipts exist yet.'
+        : comp.transfers.length === 0
+          ? `Across ${comp.activeSplitCount} split receipt${comp.activeSplitCount === 1 ? '' : 's'}, all member balances are settled.`
+          : `Across ${comp.activeSplitCount} split receipt${comp.activeSplitCount === 1 ? '' : 's'}: ${comp.transfers
+              .map(
+                (t) =>
+                  `${t.from_name} owes ${t.to_name} ${formatCurrency(t.amount, t.currency)}`
+              )
+              .join('; ')}.`;
+
+    return {
+      ok: true,
+      execution: {
+        toolName: 'get_split_balances',
+        args: {},
+        modelPayload: {
+          target_currency: comp.targetCurrency,
+          has_splits: comp.activeSplitCount > 0,
+          has_transfers: comp.transfers.length > 0,
+          placeholders_summary: {
+            active_split_count: '{{split.active_count}}',
+            needs_attention_count: '{{split.needs_attention_count}}',
+            transfer_count: '{{split.transfer_count}}',
+          },
+          balances: balanceHints,
+          transfers: transferHints,
+          receipt_ids: comp.includedReceiptIds,
+        },
+        tokenMap,
+        figures: comp.transfers.slice(0, 4).map((t) => ({
+          label: `${t.from_name} → ${t.to_name}`,
+          value: formatCurrency(t.amount, t.currency),
+        })),
+        receiptIds: comp.includedReceiptIds,
+        interpretedRange: {
+          start_date: null,
+          end_date: null,
+          label: 'All split receipts',
+        },
+        excluded: {
+          awaitingReview: workspaceExcluded.awaitingReviewCount,
+          conversionFailed: workspaceExcluded.conversionFailedCount,
+          totalExcluded: workspaceExcluded.totalExcluded,
+        },
+        deterministicSummary,
+        filterQuery: buildFilterQuery({
+          receiptIds: comp.includedReceiptIds,
+        }),
       },
     };
   }

@@ -184,6 +184,8 @@ export async function POST(request: Request) {
       revalidatePath('/');
       revalidatePath('/receipts');
       revalidatePath('/review');
+      revalidatePath('/splits');
+      revalidatePath('/reports');
 
       writeLine({
         type: 'done',

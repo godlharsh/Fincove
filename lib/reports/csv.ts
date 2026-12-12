@@ -1,6 +1,7 @@
 import type { Receipt } from '@/types/database';
 import type { AnalyticsFilters } from '@/types';
 import type { ReceiptPolicySummary } from '@/lib/policies';
+import type { BalancesComputation } from '@/lib/splits';
 import {
   getDateRangeLabel,
   getSpendingSummary,
@@ -233,5 +234,72 @@ export function generateSummaryCsv(
     rowCount: summary.receiptCount,
     totalConverted: summary.totalConverted,
     targetCurrency: summary.targetCurrency,
+  };
+}
+
+export function generateBalancesCsv(
+  computation: BalancesComputation
+): CsvExportResult {
+  const lines: string[] = [];
+
+  lines.push(formatCsvRow(['FINCOVE Split Balances']));
+  lines.push(formatCsvRow(['Target Currency', computation.targetCurrency]));
+  lines.push(formatCsvRow(['Active Split Receipts', computation.activeSplitCount]));
+  lines.push('');
+
+  lines.push(formatCsvRow(['Member Balances']));
+  lines.push(
+    formatCsvRow([
+      'member_name',
+      'email',
+      'paid_total',
+      'share_total',
+      'net_balance',
+      'status',
+      'currency',
+    ])
+  );
+
+  for (const b of computation.balances) {
+    const status =
+      b.net_minor > BigInt(0)
+        ? 'owed'
+        : b.net_minor < BigInt(0)
+          ? 'owes'
+          : 'settled';
+    lines.push(
+      formatCsvRow([
+        b.name,
+        b.email ?? '',
+        formatPlainAmount(b.paid_total),
+        formatPlainAmount(b.share_total),
+        formatPlainAmount(b.net_balance),
+        status,
+        b.currency,
+      ])
+    );
+  }
+
+  lines.push('');
+  lines.push(formatCsvRow(['Who Owes Whom']));
+  lines.push(
+    formatCsvRow(['from_member', 'to_member', 'amount', 'currency'])
+  );
+  for (const t of computation.transfers) {
+    lines.push(
+      formatCsvRow([
+        t.from_name,
+        t.to_name,
+        formatPlainAmount(t.amount),
+        t.currency,
+      ])
+    );
+  }
+
+  return {
+    csv: `${UTF8_BOM}${lines.join('\r\n')}\r\n`,
+    rowCount: computation.activeSplitCount,
+    totalConverted: 0,
+    targetCurrency: computation.targetCurrency,
   };
 }
