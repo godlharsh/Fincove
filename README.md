@@ -24,7 +24,7 @@ Individuals and small teams often lose track of receipts scattered across emails
 upload → validation → AI extraction → review → conversion → storage → analytics/reports
 ```
 
-Phase 3 completes **review → historical currency conversion → recalculation** while keeping analytics charts, policies, splits, and exports for Phases 4–5.
+Phase 4A completes **shared analytics → charts → CSV/PDF reports** while keeping AI assistant, policies, and splits for upcoming phases.
 
 ## AI Extraction
 
@@ -48,13 +48,26 @@ Phase 3 completes **review → historical currency conversion → recalculation*
 - **Review screen (`/receipts/[id]/review`):** Displays the original image (with zoom/pan) or PDF beside editable receipt fields and line items. `raw_extraction` stays untouched as the AI baseline while user changes are tracked in `user_edited_fields` with `"Edited"` badges.
 - **Confirmation & confirmed-only totals:** Confirming requires merchant, date, total, original currency, successful FX conversion, and explicit acknowledgement of warning/error flags. Dashboard **Total Spend** sums `converted_amount` strictly across `confirmed` receipts in the target currency, while confirmed receipts remain editable and automatically recalculate on save.
 
+## Analytics
+
+- **Confirmed-only, receipt-date basis:** All Dashboard and Analytics totals count ONLY `confirmed` receipts with a valid `converted_amount` in the user's current target currency, dated strictly by plain `receipt_date` (never `created_at` upload time and never shifted across timezones).
+- **Shared aggregation (`lib/analytics`):** Dashboard, Analytics (`/analytics`), and Reports (`/reports`) use the same tested BigInt decimal-safe aggregation functions (`getSpendingSummary`, `spendingOverTime`, `spendingByCategory`, `spendingByMerchant`, `spendingByOriginalCurrency`), so totals always match across every view and export.
+- **Explicit exclusions:** Unconfirmed receipts and confirmed receipts missing FX conversion are never silently dropped — FINCOVE displays exact excluded counts (`N receipts excluded (M awaiting review, K conversion failed)`) with links to `/review`.
+- **Global range & drill-down:** The top-bar date picker (`All time` default, `Last 7 days`, `Last 30 days`, `This month`, `Last month`, `This year`, and `Custom range`) automatically selects daily, weekly (ISO Mon–Sun), or monthly buckets and links category/merchant charts directly to filtered `/receipts` views.
+
+## Reports
+
+- **Live export preview (`/reports`):** Filters confirmed, converted receipts by date range and optional category, previews totals and summaries, and surfaces excluded receipts with direct review links.
+- **CSV exports (`/api/reports/csv`):** Generates both a detailed per-receipt CSV (`receipt_id`, `merchant`, `receipt_date`, `category`, `original_amount`, `original_currency`, `tax_amount`, `converted_amount`, `target_currency`, `exchange_rate`, `rate_date`, `status`, `flags`, `file_name`) and a summary CSV. Outputs include a UTF-8 BOM for Excel and prefix leading `=`, `+`, `-`, `@` characters with `'` to prevent CSV formula injection.
+- **PDF reports (`/api/reports/pdf`):** Uses `pdf-lib` + `@pdf-lib/fontkit` (Vercel serverless-safe, no headless browser) with bundled Noto Sans Unicode subsets supporting `₹` and non-Latin merchant names, repeated table headers across pages, and a max limit of 2,000 receipts per PDF export. Exchange rates: Frankfurter (frankfurter.dev).
+
 ## Tech Stack
 
 - **Framework:** Next.js 16 (App Router), React 19, TypeScript (strict)
 - **Styling:** Tailwind CSS v4 with CSS design tokens
 - **Backend & Storage:** Supabase (`@supabase/supabase-js`, `@supabase/ssr`) — PostgreSQL with Row Level Security, Auth, and private Storage
 - **AI Extraction & FX:** Google Gemini API (`@google/genai`), Frankfurter v2 API (`frankfurter.dev`)
-- **Validation, Testing & Utilities:** Zod, Vitest, date-fns, Recharts, Lucide React
+- **Validation, Testing & Utilities:** Zod, Vitest, date-fns, Recharts, Lucide React, pdf-lib (`@pdf-lib/fontkit`, bundled Noto Sans)
 
 ## Setup & Environment Variables
 

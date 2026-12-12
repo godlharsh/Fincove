@@ -1,6 +1,80 @@
 import type { Receipt, ReceiptLineItem, ReceiptStatus } from './database';
 
-export type DateRangeKey = '7d' | '30d' | '90d' | 'all';
+export type DateRangeKey =
+  | 'all'
+  | '7d'
+  | '30d'
+  | 'this_month'
+  | 'last_month'
+  | 'this_year'
+  | 'custom';
+
+export interface DateRangeFilter {
+  key: DateRangeKey;
+  from?: string | null;
+  to?: string | null;
+}
+
+export interface AnalyticsFilters {
+  dateRange: DateRangeFilter;
+  targetCurrency: string;
+  category?: string | null;
+  merchant?: string | null;
+  originalCurrency?: string | null;
+}
+
+export type TimeGranularity = 'daily' | 'weekly' | 'monthly';
+
+export interface ExcludedReceiptsSummary {
+  totalExcluded: number;
+  awaitingReviewCount: number;
+  conversionFailedCount: number;
+  missingDateCount: number;
+  otherExcludedCount: number;
+}
+
+export interface SpendingSummary {
+  totalConverted: number;
+  receiptCount: number;
+  averagePerReceipt: number;
+  topCategory: {
+    category: string;
+    amount: number;
+    percent: number;
+  } | null;
+  targetCurrency: string;
+  excluded: ExcludedReceiptsSummary;
+}
+
+export interface TimeSeriesBucket {
+  bucketKey: string;
+  label: string;
+  startDate: string;
+  endDate: string;
+  amount: number;
+  count: number;
+}
+
+export interface CategoryBreakdown {
+  category: string;
+  amount: number;
+  percent: number;
+  count: number;
+}
+
+export interface MerchantBreakdown {
+  merchant: string;
+  amount: number;
+  count: number;
+}
+
+export interface CurrencyBreakdown {
+  originalCurrency: string;
+  originalTotal: number;
+  convertedTotal: number;
+  targetCurrency: string;
+  count: number;
+}
 
 export interface ReceiptWithUrl extends Receipt {
   signedUrl: string | null;

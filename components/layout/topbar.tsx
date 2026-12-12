@@ -31,7 +31,10 @@ export function Topbar({ onOpenMobileMenu }: TopbarProps) {
     isUpdatingCurrency,
     updateCurrency,
     dateRange,
+    customFrom,
+    customTo,
     setDateRange,
+    setCustomDateRange,
   } = useWorkspace();
 
   const [menuOpen, setMenuOpen] = React.useState(false);
@@ -86,7 +89,7 @@ export function Topbar({ onOpenMobileMenu }: TopbarProps) {
 
   return (
     <header className="sticky top-0 z-20 flex h-16 items-center justify-between gap-2 border-b border-[var(--color-border)] bg-[var(--color-surface)]/95 px-4 sm:px-6 backdrop-blur-xs">
-      <div className="flex items-center gap-2 min-w-0">
+      <div className="flex items-center gap-2 min-w-0 flex-wrap">
         <button
           type="button"
           onClick={onOpenMobileMenu}
@@ -96,14 +99,14 @@ export function Topbar({ onOpenMobileMenu }: TopbarProps) {
           <Menu className="h-5 w-5" />
         </button>
 
-        {/* Date range filter */}
+        {/* Date range filter (filters spending by receipt_date) */}
         <div className="relative flex items-center">
           <Calendar
             className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-[var(--color-text-muted)]"
             aria-hidden="true"
           />
           <select
-            aria-label="Filter dashboard by upload date range"
+            aria-label="Filter spending by receipt date range"
             value={dateRange}
             onChange={(e) => setDateRange(e.target.value as DateRangeKey)}
             className="min-h-[40px] rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface)] pl-8 pr-7 text-xs sm:text-sm font-medium text-[var(--color-text-primary)] hover:border-[var(--color-border-strong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent)] appearance-none cursor-pointer"
@@ -119,6 +122,26 @@ export function Topbar({ onOpenMobileMenu }: TopbarProps) {
             aria-hidden="true"
           />
         </div>
+
+        {dateRange === 'custom' ? (
+          <div className="flex items-center gap-1.5">
+            <input
+              type="date"
+              aria-label="Custom start date"
+              value={customFrom}
+              onChange={(e) => setCustomDateRange(e.target.value, customTo)}
+              className="min-h-[38px] rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface)] px-2 text-xs font-medium text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent)]"
+            />
+            <span className="text-xs text-[var(--color-text-muted)]">to</span>
+            <input
+              type="date"
+              aria-label="Custom end date"
+              value={customTo}
+              onChange={(e) => setCustomDateRange(customFrom, e.target.value)}
+              className="min-h-[38px] rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface)] px-2 text-xs font-medium text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent)]"
+            />
+          </div>
+        ) : null}
       </div>
 
       <div className="flex items-center gap-2 sm:gap-3 shrink-0">

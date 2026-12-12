@@ -28,9 +28,9 @@ import {
   SpendingByCategoryChart,
   SpendingOverTimeChart,
 } from '@/components/dashboard/charts';
-import { buildDashboardMetrics, getDateRangeCutoff } from '@/lib/dashboard';
+import { buildDashboardMetrics } from '@/lib/dashboard';
+import { getDateRangeLabel } from '@/lib/analytics';
 import { formatCurrency, formatShortDate, getGreeting } from '@/lib/format';
-import { DATE_RANGE_OPTIONS } from '@/lib/constants';
 import type { Receipt } from '@/types/database';
 
 export interface DashboardClientProps {
@@ -44,7 +44,7 @@ export function DashboardClient({
   initialReceipts,
   initialError = null,
 }: DashboardClientProps) {
-  const { displayName, currency, dateRange } = useWorkspace();
+  const { displayName, currency, dateRangeFilter } = useWorkspace();
 
   const [receipts, setReceipts] = React.useState<Receipt[]>(initialReceipts);
   const [isLoading, setIsLoading] = React.useState(false);
@@ -59,7 +59,7 @@ export function DashboardClient({
     setIsLoading(true);
     setError(null);
     try {
-      const response = await fetch(`/api/receipts?range=${encodeURIComponent(dateRange)}`, {
+      const response = await fetch('/api/receipts', {
         cache: 'no-store',
       });
       const payload = (await response.json().catch(() => null)) as {
@@ -78,31 +78,14 @@ export function DashboardClient({
     } finally {
       setIsLoading(false);
     }
-  }, [dateRange]);
-
-  const prevDateRangeRef = React.useRef(dateRange);
-  React.useEffect(() => {
-    if (prevDateRangeRef.current === dateRange) {
-      return;
-    }
-    prevDateRangeRef.current = dateRange;
-    void fetchReceipts();
-  }, [dateRange, fetchReceipts]);
-
-  const filteredReceipts = React.useMemo(() => {
-    const cutoff = getDateRangeCutoff(dateRange);
-    if (!cutoff) return receipts;
-    const cutoffMs = cutoff.getTime();
-    return receipts.filter((r) => new Date(r.created_at).getTime() >= cutoffMs);
-  }, [receipts, dateRange]);
+  }, []);
 
   const metrics = React.useMemo(
-    () => buildDashboardMetrics(filteredReceipts, currency),
-    [filteredReceipts, currency]
+    () => buildDashboardMetrics(receipts, currency, dateRangeFilter),
+    [receipts, currency, dateRangeFilter]
   );
 
-  const rangeLabel =
-    DATE_RANGE_OPTIONS.find((opt) => opt.value === dateRange)?.label ?? 'Selected period';
+  const rangeLabel = getDateRangeLabel(dateRangeFilter);
 
   const columns: DataTableColumn<Receipt>[] = [
     {
@@ -175,14 +158,15 @@ export function DashboardClient({
     metrics.needsReviewCount + metrics.possibleDuplicatesCount;
 
   const spendSublabel = React.useMemo(() => {
-    const base = `${metrics.confirmedCount} confirmed, ${metrics.awaitingReviewCount} awaiting review`;
-    if (metrics.unconvertedConfirmedCount > 0) {
-      return `${base} · ${metrics.unconvertedConfirmedCount} could not be converted`;
+    const base = `${metrics.confirmedCount} confirmed`;
+    if (metrics.excludedTotalCount > 0) {
+      return `${base} · ${metrics.excludedTotalCount} excluded (${metrics.awaitingReviewCount} awaiting review, ${metrics.unconvertedConfirmedCount} conversion failed)`;
     }
     return base;
   }, [
     metrics.awaitingReviewCount,
     metrics.confirmedCount,
+    metrics.excludedTotalCount,
     metrics.unconvertedConfirmedCount,
   ]);
 
@@ -190,7 +174,7 @@ export function DashboardClient({
     <div className="space-y-6">
       <PageHeader
         title={`${greeting}, ${displayName}`}
-        description={`Overview of your receipt vault (${rangeLabel.toLowerCase()} by upload date).`}
+        description={`Confirmed spending for ${rangeLabel.toLowerCase()} (dated by receipt date).`}
         actions={
           <Link href="/upload">
             <Button
@@ -248,8 +232,8 @@ export function DashboardClient({
               icon={<FileCheck2 className="h-4 w-4" />}
               sublabel={
                 metrics.receiptsCount === 0
-                  ? 'No receipts uploaded in range'
-                  : `${metrics.receiptsCount} uploaded in range`
+                  ? 'No receipts uploaded yet'
+                  : `${metrics.confirmedCount} confirmed · ${metrics.receiptsCount} total uploaded`
               }
             />
 
@@ -278,6 +262,7 @@ export function DashboardClient({
               <SpendingOverTimeChart
                 data={metrics.spendingOverTime}
                 currency={metrics.currency}
+                granularity={metrics.granularity}
               />
             </div>
             <div className="lg:col-span-5">
@@ -295,7 +280,7 @@ export function DashboardClient({
                 <div>
                   <CardTitle>Recent receipts</CardTitle>
                   <CardDescription>
-                    Latest uploaded receipts in the selected date range
+                    Latest uploaded receipts across your vault
                   </CardDescription>
                 </div>
                 {metrics.recentReceipts.length > 0 && (

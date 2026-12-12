@@ -60,7 +60,19 @@ export const receiptCreateSchema = z.object({
   duplicate_of: z.string().uuid().nullable().optional(),
 });
 
-export const dateRangeSchema = z.enum(['7d', '30d', '90d', 'all']);
+export const dateRangeSchema = z.enum([
+  'all',
+  '7d',
+  '30d',
+  'this_month',
+  'last_month',
+  'this_year',
+  'custom',
+]);
+
+export const isoDateSchema = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}$/, 'Date must be YYYY-MM-DD.');
 
 export const receiptIdSchema = z.object({
   id: z.string().uuid('Invalid receipt ID.'),

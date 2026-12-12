@@ -5,6 +5,8 @@ import {
   ResponsiveContainer,
   AreaChart,
   Area,
+  BarChart,
+  Bar,
   XAxis,
   YAxis,
   CartesianGrid,
@@ -13,16 +15,28 @@ import {
   Pie,
   Cell,
 } from 'recharts';
-import { TrendingUp, PieChart as PieChartIcon } from 'lucide-react';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import {
+  TrendingUp,
+  PieChart as PieChartIcon,
+  Store,
+} from 'lucide-react';
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from '@/components/ui/card';
 import { EmptyState } from '@/components/ui/empty-state';
 import { CHART_PALETTE } from '@/lib/constants';
 import { formatCurrency } from '@/lib/format';
-
-export interface SpendingOverTimeChartProps {
-  data: Array<{ date: string; amount: number }>;
-  currency: string;
-}
+import type {
+  CategoryBreakdown,
+  MerchantBreakdown,
+  TimeGranularity,
+  TimeSeriesBucket,
+} from '@/types';
+import { cn } from '@/lib/cn';
 
 const emptySubscribe = () => () => {};
 
@@ -34,23 +48,42 @@ function useIsMounted(): boolean {
   );
 }
 
-export function SpendingOverTimeChart({ data, currency }: SpendingOverTimeChartProps) {
+const GRANULARITY_SUBTITLE: Record<TimeGranularity, string> = {
+  daily: 'Daily confirmed spend based on receipt dates',
+  weekly: 'Weekly (Mon–Sun) confirmed spend based on receipt dates',
+  monthly: 'Monthly confirmed spend based on receipt dates',
+};
+
+export interface SpendingOverTimeChartProps {
+  data: TimeSeriesBucket[];
+  currency: string;
+  granularity?: TimeGranularity;
+  emptyDescription?: string;
+}
+
+export function SpendingOverTimeChart({
+  data,
+  currency,
+  granularity = 'daily',
+  emptyDescription = 'Confirm receipts in the Review Queue to see spending trends over time.',
+}: SpendingOverTimeChartProps) {
   const mounted = useIsMounted();
+  const hasSpend = data.some((d) => d.amount > 0 || d.count > 0);
 
   return (
     <Card className="flex flex-col">
       <CardHeader>
         <CardTitle>Spending over time</CardTitle>
         <CardDescription>
-          Daily expense totals based on extracted receipt dates
+          {GRANULARITY_SUBTITLE[granularity]} ({currency})
         </CardDescription>
       </CardHeader>
       <CardContent className="flex-1">
-        {data.length === 0 ? (
+        {data.length === 0 || !hasSpend ? (
           <EmptyState
             icon={<TrendingUp className="h-5 w-5" />}
             title="No spending trend yet"
-            description="This chart fills automatically after uploaded receipts are processed and totals are extracted."
+            description={emptyDescription}
             className="py-8"
           />
         ) : (
@@ -59,30 +92,53 @@ export function SpendingOverTimeChart({ data, currency }: SpendingOverTimeChartP
               <ResponsiveContainer width="100%" height="100%">
                 <AreaChart
                   data={data}
-                  margin={{ top: 8, right: 12, left: 0, bottom: 0 }}
+                  margin={{ top: 8, right: 12, left: 4, bottom: 0 }}
                 >
                   <defs>
-                    <linearGradient id="fincoveSpendGradient" x1="0" y1="0" x2="0" y2="1">
+                    <linearGradient
+                      id="fincoveSpendGradient"
+                      x1="0"
+                      y1="0"
+                      x2="0"
+                      y2="1"
+                    >
                       <stop offset="5%" stopColor="#0F9D8F" stopOpacity={0.22} />
                       <stop offset="95%" stopColor="#0F9D8F" stopOpacity={0} />
                     </linearGradient>
                   </defs>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
+                  <CartesianGrid
+                    strokeDasharray="3 3"
+                    stroke="#E2E8F0"
+                    vertical={false}
+                  />
                   <XAxis
-                    dataKey="date"
-                    tick={{ fontSize: 12, fill: '#526277' }}
+                    dataKey="label"
+                    tick={{ fontSize: 11, fill: '#526277' }}
                     axisLine={false}
                     tickLine={false}
+                    minTickGap={16}
                   />
                   <YAxis
-                    tick={{ fontSize: 12, fill: '#526277' }}
+                    tick={{ fontSize: 11, fill: '#526277' }}
                     axisLine={false}
                     tickLine={false}
-                    width={64}
+                    width={72}
                     tickFormatter={(val: number) => formatCurrency(val, currency)}
                   />
                   <Tooltip
-                    formatter={(val) => [formatCurrency(Number(val), currency), 'Spend']}
+                    formatter={(val) => [
+                      formatCurrency(Number(val ?? 0), currency),
+                      'Confirmed spend',
+                    ]}
+                    labelFormatter={(label, payload) => {
+                      const item = payload?.[0]?.payload as
+                        | TimeSeriesBucket
+                        | undefined;
+                      if (!item) return String(label ?? '');
+                      return item.startDate === item.endDate
+                        ? `${item.startDate} · ${item.count} receipt${item.count === 1 ? '' : 's'}`
+                        : `${item.startDate} to ${item.endDate} · ${item.count} receipt${item.count === 1 ? '' : 's'}`;
+                    }}
                     contentStyle={{
                       borderRadius: '8px',
                       border: '1px solid #E2E8F0',
@@ -108,13 +164,17 @@ export function SpendingOverTimeChart({ data, currency }: SpendingOverTimeChartP
 }
 
 export interface SpendingByCategoryChartProps {
-  data: Array<{ category: string; amount: number; percentage: number }>;
+  data: CategoryBreakdown[];
   currency: string;
+  onSelectCategory?: (category: string) => void;
+  emptyDescription?: string;
 }
 
 export function SpendingByCategoryChart({
   data,
   currency,
+  onSelectCategory,
+  emptyDescription = 'Confirm receipts in the Review Queue to see category breakdowns.',
 }: SpendingByCategoryChartProps) {
   const mounted = useIsMounted();
 
@@ -123,7 +183,8 @@ export function SpendingByCategoryChart({
       <CardHeader>
         <CardTitle>Spending by category</CardTitle>
         <CardDescription>
-          Distribution across extracted expense categories
+          Confirmed spend distribution in {currency}
+          {onSelectCategory ? ' · Click a category to view receipts' : ''}
         </CardDescription>
       </CardHeader>
       <CardContent className="flex-1">
@@ -131,7 +192,7 @@ export function SpendingByCategoryChart({
           <EmptyState
             icon={<PieChartIcon className="h-5 w-5" />}
             title="No category breakdown yet"
-            description="Category distribution appears once receipts have extracted amounts and categories."
+            description={emptyDescription}
             className="py-8"
           />
         ) : (
@@ -147,6 +208,13 @@ export function SpendingByCategoryChart({
                       innerRadius={52}
                       outerRadius={78}
                       paddingAngle={2}
+                      onClick={(_entry, idx) => {
+                        const item = data[idx];
+                        if (onSelectCategory && item) {
+                          onSelectCategory(item.category);
+                        }
+                      }}
+                      className={onSelectCategory ? 'cursor-pointer' : undefined}
                     >
                       {data.map((entry, idx) => (
                         <Cell
@@ -156,7 +224,10 @@ export function SpendingByCategoryChart({
                       ))}
                     </Pie>
                     <Tooltip
-                      formatter={(val) => formatCurrency(Number(val), currency)}
+                      formatter={(val) => [
+                        formatCurrency(Number(val ?? 0), currency),
+                        'Spend',
+                      ]}
                       contentStyle={{
                         borderRadius: '8px',
                         border: '1px solid #E2E8F0',
@@ -168,29 +239,160 @@ export function SpendingByCategoryChart({
               )}
             </div>
 
-            <ul className="flex-1 space-y-2.5 min-w-0">
-              {data.map((item, idx) => (
-                <li
-                  key={item.category}
-                  className="flex items-center justify-between gap-2 text-xs"
-                >
-                  <span className="flex items-center gap-2 min-w-0">
-                    <span
-                      className="h-2.5 w-2.5 shrink-0 rounded-xs"
-                      style={{
-                        backgroundColor: CHART_PALETTE[idx % CHART_PALETTE.length],
+            <ul className="flex-1 space-y-1.5 min-w-0">
+              {data.map((item, idx) => {
+                const color = CHART_PALETTE[idx % CHART_PALETTE.length];
+                return (
+                  <li key={item.category}>
+                    {onSelectCategory ? (
+                      <button
+                        type="button"
+                        onClick={() => onSelectCategory(item.category)}
+                        className="flex w-full items-center justify-between gap-2 rounded-[6px] px-2 py-1.5 text-left text-xs hover:bg-[var(--color-surface-muted)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent)] transition-colors cursor-pointer"
+                      >
+                        <span className="flex items-center gap-2 min-w-0">
+                          <span
+                            className="h-2.5 w-2.5 shrink-0 rounded-xs"
+                            style={{ backgroundColor: color }}
+                          />
+                          <span className="truncate font-medium text-[var(--color-text-primary)]">
+                            {item.category}
+                          </span>
+                        </span>
+                        <span className="tabular-nums text-[var(--color-text-secondary)] shrink-0">
+                          {formatCurrency(item.amount, currency)} ({item.percent}%)
+                        </span>
+                      </button>
+                    ) : (
+                      <div className="flex items-center justify-between gap-2 px-1 py-1 text-xs">
+                        <span className="flex items-center gap-2 min-w-0">
+                          <span
+                            className="h-2.5 w-2.5 shrink-0 rounded-xs"
+                            style={{ backgroundColor: color }}
+                          />
+                          <span className="truncate font-medium text-[var(--color-text-primary)]">
+                            {item.category}
+                          </span>
+                        </span>
+                        <span className="tabular-nums text-[var(--color-text-secondary)] shrink-0">
+                          {formatCurrency(item.amount, currency)} ({item.percent}%)
+                        </span>
+                      </div>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+export interface TopMerchantsChartProps {
+  data: MerchantBreakdown[];
+  currency: string;
+  onSelectMerchant?: (merchant: string) => void;
+}
+
+export function TopMerchantsChart({
+  data,
+  currency,
+  onSelectMerchant,
+}: TopMerchantsChartProps) {
+  const mounted = useIsMounted();
+
+  return (
+    <Card className="flex flex-col">
+      <CardHeader>
+        <CardTitle>Top merchants</CardTitle>
+        <CardDescription>
+          Highest confirmed spend by merchant in {currency}
+          {onSelectMerchant ? ' · Click a bar to filter receipts' : ''}
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="flex-1">
+        {data.length === 0 ? (
+          <EmptyState
+            icon={<Store className="h-5 w-5" />}
+            title="No merchant spend yet"
+            description="Confirm receipts in the Review Queue to rank your top merchants."
+            className="py-8"
+          />
+        ) : (
+          <div className="space-y-4">
+            <div
+              className="w-full min-w-0"
+              style={{ height: `${Math.max(180, data.length * 40 + 24)}px` }}
+            >
+              {mounted && (
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart
+                    data={data}
+                    layout="vertical"
+                    margin={{ top: 4, right: 16, left: 8, bottom: 4 }}
+                  >
+                    <CartesianGrid
+                      strokeDasharray="3 3"
+                      stroke="#E2E8F0"
+                      horizontal={false}
+                    />
+                    <XAxis
+                      type="number"
+                      tick={{ fontSize: 11, fill: '#526277' }}
+                      axisLine={false}
+                      tickLine={false}
+                      tickFormatter={(val: number) =>
+                        formatCurrency(val, currency)
+                      }
+                    />
+                    <YAxis
+                      type="category"
+                      dataKey="merchant"
+                      width={120}
+                      tick={{ fontSize: 11, fill: '#0F172A' }}
+                      axisLine={false}
+                      tickLine={false}
+                      tickFormatter={(val: string) =>
+                        val.length > 16 ? `${val.slice(0, 15)}…` : val
+                      }
+                    />
+                    <Tooltip
+                      formatter={(val) => [
+                        formatCurrency(Number(val ?? 0), currency),
+                        'Spend',
+                      ]}
+                      labelFormatter={(_label, payload) => {
+                        const row = payload?.[0]?.payload as
+                          | MerchantBreakdown
+                          | undefined;
+                        if (!row) return '';
+                        return `${row.merchant} · ${row.count} receipt${row.count === 1 ? '' : 's'}`;
+                      }}
+                      contentStyle={{
+                        borderRadius: '8px',
+                        border: '1px solid #E2E8F0',
+                        fontSize: '12px',
                       }}
                     />
-                    <span className="truncate font-medium text-[var(--color-text-primary)]">
-                      {item.category}
-                    </span>
-                  </span>
-                  <span className="tabular-nums text-[var(--color-text-secondary)] shrink-0">
-                    {formatCurrency(item.amount, currency)} ({item.percentage}%)
-                  </span>
-                </li>
-              ))}
-            </ul>
+                    <Bar
+                      dataKey="amount"
+                      fill="#1E3A5F"
+                      radius={[0, 4, 4, 0]}
+                      barSize={22}
+                      className={cn(onSelectMerchant && 'cursor-pointer')}
+                      onClick={(_entry, idx) => {
+                        const item = data[idx];
+                        if (onSelectMerchant && item) {
+                          onSelectMerchant(item.merchant);
+                        }
+                      }}
+                    />
+                  </BarChart>
+                </ResponsiveContainer>
+              )}
+            </div>
           </div>
         )}
       </CardContent>

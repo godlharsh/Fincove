@@ -1,10 +1,10 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
-import { dateRangeSchema, receiptCreateSchema } from '@/lib/validation';
+import { receiptCreateSchema } from '@/lib/validation';
 import { loadUserReceiptsWithDetails } from '@/lib/supabase/receipts-loader';
 import type { Receipt } from '@/types/database';
 
-export async function GET(request: Request) {
+export async function GET() {
   try {
     const supabase = await createClient();
     const {
@@ -16,14 +16,9 @@ export async function GET(request: Request) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    const url = new URL(request.url);
-    const rangeParam = url.searchParams.get('range');
-    const parsedRange = dateRangeSchema.safeParse(rangeParam);
-
     const { receipts, error } = await loadUserReceiptsWithDetails(
       supabase,
-      user.id,
-      parsedRange.success ? parsedRange.data : undefined
+      user.id
     );
 
     if (error) {

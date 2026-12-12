@@ -1,28 +1,16 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Receipt, ReceiptLineItem } from '@/types/database';
 import type { ReceiptWithUrl } from '@/types';
-import { getDateRangeCutoff } from '@/lib/dashboard';
-import type { DateRangeKey } from '@/types';
 
 export async function loadUserReceiptsWithDetails(
   supabase: SupabaseClient,
-  userId: string,
-  range?: DateRangeKey
+  userId: string
 ): Promise<{ receipts: ReceiptWithUrl[]; error: string | null }> {
-  let query = supabase
+  const { data, error } = await supabase
     .from('receipts')
     .select('*')
     .eq('user_id', userId)
     .order('created_at', { ascending: false });
-
-  if (range) {
-    const cutoff = getDateRangeCutoff(range);
-    if (cutoff) {
-      query = query.gte('created_at', cutoff.toISOString());
-    }
-  }
-
-  const { data, error } = await query;
   if (error) {
     return { receipts: [], error: error.message };
   }

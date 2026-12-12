@@ -3,6 +3,7 @@
 import * as React from 'react';
 import Link from 'next/link';
 import Image from 'next/image';
+import { useRouter, useSearchParams } from 'next/navigation';
 import {
   FileText,
   Eye,
@@ -18,6 +19,7 @@ import {
   Info,
   CheckCircle2,
   ClipboardEdit,
+  X,
 } from 'lucide-react';
 import { PageHeader } from '@/components/ui/page-header';
 import { Button } from '@/components/ui/button';
@@ -77,10 +79,71 @@ export function ReceiptsClient({
   initialReceipts,
   initialError = null,
 }: ReceiptsClientProps) {
+  const router = useRouter();
+  const searchParams = useSearchParams();
   const { toast } = useToast();
+
+  const categoryFilter = searchParams.get('category')?.trim() || '';
+  const merchantFilter = searchParams.get('merchant')?.trim() || '';
+  const currencyFilter = searchParams.get('currency')?.trim().toUpperCase() || '';
+  const statusFilter = searchParams.get('status')?.trim() || '';
 
   const [receipts, setReceipts] =
     React.useState<ReceiptWithUrl[]>(initialReceipts);
+
+  const updateFilterParam = React.useCallback(
+    (key: 'category' | 'merchant' | 'currency' | 'status', value: string) => {
+      const params = new URLSearchParams(searchParams.toString());
+      const trimmed = value.trim();
+      if (trimmed) {
+        params.set(key, trimmed);
+      } else {
+        params.delete(key);
+      }
+      const qs = params.toString();
+      router.replace(qs ? `/receipts?${qs}` : '/receipts', { scroll: false });
+    },
+    [router, searchParams]
+  );
+
+  const clearFilters = React.useCallback(() => {
+    router.replace('/receipts', { scroll: false });
+  }, [router]);
+
+  const categoryOptions = React.useMemo(() => {
+    const set = new Set<string>();
+    for (const r of receipts) {
+      set.add(r.category?.trim() || 'Uncategorized');
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [receipts]);
+
+  const filteredReceipts = React.useMemo(() => {
+    return receipts.filter((r) => {
+      if (categoryFilter) {
+        const cat = r.category?.trim() || 'Uncategorized';
+        if (cat.toLowerCase() !== categoryFilter.toLowerCase()) return false;
+      }
+      if (merchantFilter) {
+        const merch = r.merchant?.trim() || 'Unknown merchant';
+        if (!merch.toLowerCase().includes(merchantFilter.toLowerCase())) {
+          return false;
+        }
+      }
+      if (currencyFilter) {
+        const orig = (r.original_currency || '').trim().toUpperCase();
+        if (orig !== currencyFilter) return false;
+      }
+      if (statusFilter && r.status !== statusFilter) {
+        return false;
+      }
+      return true;
+    });
+  }, [receipts, categoryFilter, merchantFilter, currencyFilter, statusFilter]);
+
+  const hasActiveFilters = Boolean(
+    categoryFilter || merchantFilter || currencyFilter || statusFilter
+  );
   const [isLoading, setIsLoading] = React.useState(false);
   const [error, setError] = React.useState<string | null>(initialError);
   const [scanningIds, setScanningIds] = React.useState<Record<string, boolean>>({});
@@ -410,7 +473,7 @@ export function ReceiptsClient({
                 {row.status === 'failed' ? 'Retry scan' : 'Scan'}
               </Button>
             )}
-            <Link href={`/receipts/${row.id}/review`}>
+            <Link href={`/receipts/${row.id}/review?from=receipts`}>
               <Button
                 variant="outline"
                 size="sm"
@@ -529,13 +592,88 @@ export function ReceiptsClient({
           />
         </Card>
       ) : (
-        <Card className="overflow-hidden">
-          <DataTable
-            columns={columns}
-            data={receipts}
-            getRowKey={(row) => row.id}
-          />
-        </Card>
+        <div className="space-y-4">
+          <Card className="p-3.5">
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="min-w-[180px] flex-1">
+                <input
+                  type="search"
+                  aria-label="Filter receipts by merchant"
+                  placeholder="Filter by merchant..."
+                  value={merchantFilter}
+                  onChange={(e) => updateFilterParam('merchant', e.target.value)}
+                  className="h-10 w-full rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface)] px-3 text-sm text-[var(--color-text-primary)] placeholder:text-[var(--color-text-muted)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent)]"
+                />
+              </div>
+
+              <select
+                aria-label="Filter by category"
+                value={categoryFilter}
+                onChange={(e) => updateFilterParam('category', e.target.value)}
+                className="h-10 rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface)] px-3 text-sm text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent)]"
+              >
+                <option value="">All categories</option>
+                {categoryOptions.map((cat) => (
+                  <option key={cat} value={cat}>
+                    {cat}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                aria-label="Filter by status"
+                value={statusFilter}
+                onChange={(e) => updateFilterParam('status', e.target.value)}
+                className="h-10 rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface)] px-3 text-sm text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent)]"
+              >
+                <option value="">All statuses</option>
+                <option value="confirmed">Confirmed</option>
+                <option value="needs_review">Needs Review</option>
+                <option value="uploaded">Uploaded</option>
+                <option value="processing">Processing</option>
+                <option value="failed">Failed</option>
+              </select>
+
+              {hasActiveFilters && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={clearFilters}
+                  leftIcon={<X className="h-3.5 w-3.5" />}
+                >
+                  Clear filters
+                </Button>
+              )}
+
+              <span className="ml-auto text-xs text-[var(--color-text-muted)] tabular-nums">
+                Showing {filteredReceipts.length} of {receipts.length}
+              </span>
+            </div>
+          </Card>
+
+          {filteredReceipts.length === 0 ? (
+            <Card>
+              <EmptyState
+                icon={<ReceiptIcon className="h-5 w-5" />}
+                title="No matching receipts"
+                description="No receipts match the current filters."
+                action={
+                  <Button variant="outline" onClick={clearFilters}>
+                    Clear filters
+                  </Button>
+                }
+              />
+            </Card>
+          ) : (
+            <Card className="overflow-hidden">
+              <DataTable
+                columns={columns}
+                data={filteredReceipts}
+                getRowKey={(row) => row.id}
+              />
+            </Card>
+          )}
+        </div>
       )}
 
       {/* Read-Only Receipt Detail & Preview Dialog */}
@@ -552,7 +690,7 @@ export function ReceiptsClient({
         footer={
           viewerReceipt && (
             <>
-              <Link href={`/receipts/${viewerReceipt.id}/review`}>
+              <Link href={`/receipts/${viewerReceipt.id}/review?from=receipts`}>
                 <Button
                   variant="primary"
                   size="sm"

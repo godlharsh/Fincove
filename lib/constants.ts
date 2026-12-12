@@ -29,10 +29,13 @@ export const SUPPORTED_CURRENCIES = [
 export const SUPPORTED_CURRENCY_CODES = SUPPORTED_CURRENCIES.map((c) => c.code);
 
 export const DATE_RANGE_OPTIONS: Array<{ value: DateRangeKey; label: string }> = [
+  { value: 'all', label: 'All time' },
   { value: '7d', label: 'Last 7 days' },
   { value: '30d', label: 'Last 30 days' },
-  { value: '90d', label: 'Last 90 days' },
-  { value: 'all', label: 'All time' },
+  { value: 'this_month', label: 'This month' },
+  { value: 'last_month', label: 'Last month' },
+  { value: 'this_year', label: 'This year' },
+  { value: 'custom', label: 'Custom range' },
 ];
 
 export type NavItemId =
@@ -59,11 +62,11 @@ export const NAV_ITEMS: NavItemConfig[] = [
   { id: 'receipts', label: 'Receipts', href: '/receipts', enabled: true },
   { id: 'upload', label: 'Upload', href: '/upload', enabled: true },
   { id: 'review-queue', label: 'Review Queue', href: '/review', enabled: true },
-  { id: 'analytics', label: 'Analytics', href: '/analytics', enabled: false },
+  { id: 'analytics', label: 'Analytics', href: '/analytics', enabled: true },
   { id: 'ai-assistant', label: 'AI Assistant', href: '/ai-assistant', enabled: false },
   { id: 'expense-policies', label: 'Expense Policies', href: '/policies', enabled: false },
   { id: 'split-expenses', label: 'Split Expenses', href: '/splits', enabled: false },
-  { id: 'reports', label: 'Reports', href: '/reports', enabled: false },
+  { id: 'reports', label: 'Reports', href: '/reports', enabled: true },
   { id: 'settings', label: 'Settings', href: '/settings', enabled: true },
 ];
 

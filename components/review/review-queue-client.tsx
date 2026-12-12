@@ -159,7 +159,7 @@ export function ReviewQueueClient({
       align: 'right',
       render: (row) => (
         <Link
-          href={`/receipts/${row.id}/review`}
+          href={`/receipts/${row.id}/review?from=review`}
           onClick={(e) => e.stopPropagation()}
         >
           <Button
@@ -216,7 +216,9 @@ export function ReviewQueueClient({
             columns={columns}
             data={receipts}
             getRowKey={(row) => row.id}
-            onRowClick={(row) => router.push(`/receipts/${row.id}/review`)}
+            onRowClick={(row) =>
+              router.push(`/receipts/${row.id}/review?from=review`)
+            }
           />
         </Card>
       )}

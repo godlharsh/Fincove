@@ -2,7 +2,7 @@
 
 import * as React from 'react';
 import Link from 'next/link';
-import { usePathname } from 'next/navigation';
+import { usePathname, useSearchParams } from 'next/navigation';
 import {
   LayoutDashboard,
   Receipt,
@@ -42,7 +42,13 @@ interface SidebarContentProps {
 
 function SidebarContent({ onNavigate, onCloseMobile }: SidebarContentProps) {
   const pathname = usePathname();
+  const searchParams = useSearchParams();
   const { needsReviewCount } = useWorkspace();
+
+  const isReviewScreen = /^\/receipts\/[^/]+\/review$/.test(pathname);
+  const fromParam = searchParams.get('from');
+  const reviewQueueOwnsReviewScreen =
+    isReviewScreen && fromParam !== 'receipts';
 
   return (
     <div className="flex h-full flex-col bg-gradient-to-b from-[#0B1B33] to-[#081529] text-white border-r border-[var(--color-navy-border)]">
@@ -77,8 +83,13 @@ function SidebarContent({ onNavigate, onCloseMobile }: SidebarContentProps) {
               (item.href === '/'
                 ? pathname === '/'
                 : item.id === 'review-queue'
-                  ? pathname === '/review' || pathname.endsWith('/review')
-                  : pathname === item.href || pathname.startsWith(`${item.href}/`));
+                  ? pathname === '/review' || reviewQueueOwnsReviewScreen
+                  : item.id === 'receipts'
+                    ? pathname === '/receipts' ||
+                      (pathname.startsWith('/receipts/') &&
+                        !reviewQueueOwnsReviewScreen)
+                    : pathname === item.href ||
+                      pathname.startsWith(`${item.href}/`));
 
             if (!item.enabled) {
               return (
@@ -136,8 +147,8 @@ function SidebarContent({ onNavigate, onCloseMobile }: SidebarContentProps) {
       </nav>
 
       <div className="border-t border-[var(--color-navy-border)] px-5 py-3.5 text-[11px] text-[#8299B0]">
-        <p className="font-medium text-[#B7C7D8]">FINCOVE Workspace</p>
-        <p className="mt-0.5 text-[#7D95B0]">Phase 3 · Review & FX</p>
+        <p className="font-semibold tracking-wide text-white">FINCOVE</p>
+        <p className="mt-0.5 text-[#7D95B0]">Your Expenses, Simplified.</p>
       </div>
     </div>
   );

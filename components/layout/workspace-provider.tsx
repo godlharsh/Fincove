@@ -2,8 +2,8 @@
 
 import * as React from 'react';
 import { useRouter, usePathname, useSearchParams } from 'next/navigation';
-import type { DateRangeKey } from '@/types';
-import { dateRangeSchema } from '@/lib/validation';
+import type { DateRangeFilter, DateRangeKey } from '@/types';
+import { dateRangeSchema, isoDateSchema } from '@/lib/validation';
 import { useToast } from '@/components/ui/toast';
 
 export interface ReconvertFailure {
@@ -42,7 +42,11 @@ interface WorkspaceContextValue {
   retryFailedReconversions: () => Promise<void>;
   dismissReconvertSummary: () => void;
   dateRange: DateRangeKey;
+  customFrom: string;
+  customTo: string;
+  dateRangeFilter: DateRangeFilter;
   setDateRange: (nextRange: DateRangeKey) => void;
+  setCustomDateRange: (from: string, to: string) => void;
 }
 
 const WorkspaceContext = React.createContext<WorkspaceContextValue | null>(null);
@@ -81,23 +85,73 @@ export function WorkspaceProvider({
   const currency = optimisticCurrency ?? (initialCurrency || 'INR');
 
   const paramRange = searchParams.get('range');
+  const paramFrom = searchParams.get('from');
+  const paramTo = searchParams.get('to');
   const parsedParamRange = dateRangeSchema.safeParse(paramRange);
-  const [localDateRange, setLocalDateRange] = React.useState<DateRangeKey>('30d');
+  const parsedParamFrom = isoDateSchema.safeParse(paramFrom);
+  const parsedParamTo = isoDateSchema.safeParse(paramTo);
+
+  const [localDateRange, setLocalDateRange] = React.useState<DateRangeKey>('all');
+  const [localCustomFrom, setLocalCustomFrom] = React.useState<string>('');
+  const [localCustomTo, setLocalCustomTo] = React.useState<string>('');
 
   const dateRange: DateRangeKey = parsedParamRange.success
     ? parsedParamRange.data
     : localDateRange;
+  const customFrom = parsedParamFrom.success
+    ? parsedParamFrom.data
+    : localCustomFrom;
+  const customTo = parsedParamTo.success ? parsedParamTo.data : localCustomTo;
+
+  const dateRangeFilter = React.useMemo<DateRangeFilter>(
+    () => ({
+      key: dateRange,
+      from: dateRange === 'custom' && customFrom ? customFrom : null,
+      to: dateRange === 'custom' && customTo ? customTo : null,
+    }),
+    [dateRange, customFrom, customTo]
+  );
+
+  const syncDateParamsToUrl = React.useCallback(
+    (nextRange: DateRangeKey, nextFrom: string, nextTo: string) => {
+      if (
+        pathname === '/' ||
+        pathname === '/analytics' ||
+        pathname === '/reports'
+      ) {
+        const params = new URLSearchParams(searchParams.toString());
+        params.set('range', nextRange);
+        if (nextRange === 'custom') {
+          if (nextFrom) params.set('from', nextFrom);
+          else params.delete('from');
+          if (nextTo) params.set('to', nextTo);
+          else params.delete('to');
+        } else {
+          params.delete('from');
+          params.delete('to');
+        }
+        router.replace(`${pathname}?${params.toString()}`, { scroll: false });
+      }
+    },
+    [pathname, router, searchParams]
+  );
 
   const setDateRange = React.useCallback(
     (nextRange: DateRangeKey) => {
       setLocalDateRange(nextRange);
-      if (pathname === '/') {
-        const params = new URLSearchParams(searchParams.toString());
-        params.set('range', nextRange);
-        router.replace(`/?${params.toString()}`, { scroll: false });
-      }
+      syncDateParamsToUrl(nextRange, customFrom, customTo);
     },
-    [pathname, router, searchParams]
+    [customFrom, customTo, syncDateParamsToUrl]
+  );
+
+  const setCustomDateRange = React.useCallback(
+    (nextFrom: string, nextTo: string) => {
+      setLocalDateRange('custom');
+      setLocalCustomFrom(nextFrom);
+      setLocalCustomTo(nextTo);
+      syncDateParamsToUrl('custom', nextFrom, nextTo);
+    },
+    [syncDateParamsToUrl]
   );
 
   const runBatchReconversion = React.useCallback(
@@ -280,7 +334,11 @@ export function WorkspaceProvider({
         retryFailedReconversions,
         dismissReconvertSummary,
         dateRange,
+        customFrom,
+        customTo,
+        dateRangeFilter,
         setDateRange,
+        setCustomDateRange,
       }}
     >
       {children}
