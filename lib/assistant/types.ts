@@ -15,6 +15,7 @@ export interface AssistantSource {
   converted_amount: number | null;
   target_currency: string;
   category: string | null;
+  is_demo?: boolean;
 }
 
 export interface AssistantInterpretedRange {

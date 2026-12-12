@@ -92,6 +92,7 @@ export function ReviewQueueClient({
             <span className="font-medium text-[var(--color-text-primary)] truncate max-w-[220px]">
               {row.merchant ?? '—'}
             </span>
+            {row.is_demo && <Badge variant="neutral">Demo</Badge>}
             {row.duplicate_of && (
               <Badge variant="danger">
                 <CopyCheck className="h-3 w-3" />

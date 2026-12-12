@@ -627,6 +627,7 @@ export function ReceiptReviewClient({
           <CardHeader className="flex-row items-center justify-between gap-2 pb-3 border-b border-[var(--color-border)]">
             <div className="flex flex-wrap items-center gap-2">
               <ReceiptStatusBadge status={receipt.status} />
+              {receipt.is_demo && <Badge variant="neutral">Demo</Badge>}
               {receipt.detected_language && (
                 <Badge variant="neutral">{receipt.detected_language}</Badge>
               )}

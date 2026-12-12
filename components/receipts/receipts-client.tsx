@@ -405,6 +405,7 @@ export function ReceiptsClient({
             >
               {row.merchant ?? row.file_name}
             </button>
+            {row.is_demo && <Badge variant="neutral">Demo</Badge>}
             {row.duplicate_of && (
               <Badge variant="danger">
                 <CopyCheck className="h-3 w-3" />
@@ -851,6 +852,7 @@ export function ReceiptsClient({
             <div className="lg:col-span-6 space-y-3">
               <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--color-text-muted)]">
                 <ReceiptStatusBadge status={viewerReceipt.status} />
+                {viewerReceipt.is_demo && <Badge variant="neutral">Demo</Badge>}
                 {viewerReceipt.detected_language && (
                   <Badge variant="neutral">
                     Language: {viewerReceipt.detected_language}

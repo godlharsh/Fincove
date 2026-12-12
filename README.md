@@ -24,7 +24,7 @@ Individuals and small teams often lose track of receipts scattered across emails
 upload → validation → AI extraction → review → conversion → storage → analytics/reports
 ```
 
-Phase 5A completes FINCOVE with **expense splitting** (`/splits`), adding member management, equal/custom splits with deterministic largest-remainder rounding, net balances, greedy settle-up transfers, and Reports/AI Assistant integration.
+Phase 5B completes FINCOVE with **"Try with sample receipts"** (`public/samples/`) and **Settings data management** (`Remove demo data`, `Delete all my receipts`).
 
 ## AI Extraction
 
@@ -82,6 +82,13 @@ Phase 5A completes FINCOVE with **expense splitting** (`/splits`), adding member
 - **Largest-remainder rounding (`lib/splits`):** All share, balance, and settlement math runs in exact BigInt minor units (`allocateLargestRemainder`), distributing indivisible remainders deterministically so per-member shares always sum to the exact receipt amount and net balances always sum to `0.00`.
 - **Balances & settle-up:** `computeBalances` credits each payer and debits each participant across active splits; `settleUp` greedily pairs the largest creditor and debtor into minimal `"A pays B amount"` transfers.
 - **Needs-attention behavior:** If a split receipt is edited or re-converted, equal splits recompute automatically; custom splits recompute proportionally if the original total still matches, or are flagged `needs_attention` (excluded from balances and surfaced on `/splits` and the receipt's review screen) without silently modifying entered shares.
+
+## Sample Receipts
+
+- **Synthetic / owner-supplied files (`public/samples/`):** Discovers up to 6 JPG/JPEG/PNG/PDF files sorted by filename, deriving clean UI labels. When `public/samples/` is empty or missing, the `"Try with sample receipts"` prompt is hidden automatically. Configured with `outputFileTracingIncludes` (and origin URL fallback) in `next.config.ts` so serverless production builds can read bundled samples.
+- **Real pipeline execution (`POST /api/demo/load`):** Sample receipts upload to private Storage, insert with `is_demo = true`, and run through the exact Gemini extraction, deterministic validation, duplicate detection, and Frankfurter conversion pipeline (max 2 concurrent scans, no pre-filled fake values).
+- **Once per account & clear labelling:** Allowed once per account while demo receipts exist; all demo records carry a `"Demo"` badge across Receipts, Review Queue, Review screen, and AI Assistant sources, plus `"Includes N demo receipts"` notes on Dashboard and Analytics.
+- **Data management (`/settings`):** `"Remove demo data"` deletes all `is_demo` receipts, line items, split references, and Storage files (allowing samples to be re-tried later). `"Delete all my receipts"` requires typing `DELETE` and clears all receipts and stored files while keeping members, policies, and settings intact.
 
 ## Tech Stack
 

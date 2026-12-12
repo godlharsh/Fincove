@@ -28,6 +28,8 @@ import { ACCEPTED_MIME_TYPES, MAX_BATCH_FILES } from '@/lib/constants';
 import { formatFileSize, sanitizeStorageFilename } from '@/lib/format';
 import { validateReceiptFile } from '@/lib/validation';
 import type { UploadItemStatus, UploadQueueItem } from '@/types';
+import type { SampleFileEntry } from '@/lib/demo/manifest';
+import { TrySamplesCard } from '@/components/demo/try-samples-card';
 import { cn } from '@/lib/cn';
 
 const MAX_CONCURRENT_EXTRACTIONS = 2;
@@ -51,7 +53,15 @@ const STATUS_BADGE: Record<
   skipped: { label: 'Skipped', variant: 'warning' },
 };
 
-export function UploadClient() {
+export interface UploadClientProps {
+  samples?: SampleFileEntry[];
+  hasExistingReceipts?: boolean;
+}
+
+export function UploadClient({
+  samples = [],
+  hasExistingReceipts = false,
+}: UploadClientProps) {
   const { toast } = useToast();
   const inputRef = React.useRef<HTMLInputElement>(null);
 
@@ -602,6 +612,10 @@ export function UploadClient() {
           ) : undefined
         }
       />
+
+      {!hasExistingReceipts && samples.length > 0 && items.length === 0 && (
+        <TrySamplesCard samples={samples} />
+      )}
 
       {/* Dropzone */}
       <Card

@@ -29,14 +29,17 @@ import {
   SpendingOverTimeChart,
 } from '@/components/dashboard/charts';
 import { buildDashboardMetrics } from '@/lib/dashboard';
-import { getDateRangeLabel } from '@/lib/analytics';
+import { getDateRangeLabel, partitionReceipts } from '@/lib/analytics';
 import { formatCurrency, formatShortDate, getGreeting } from '@/lib/format';
 import type { Policy, Receipt } from '@/types/database';
 import type { WorkspacePolicyEvaluation } from '@/lib/policies';
+import type { SampleFileEntry } from '@/lib/demo/manifest';
+import { TrySamplesCard } from '@/components/demo/try-samples-card';
 
 export interface DashboardClientProps {
   initialReceipts: Receipt[];
   initialPolicyEvaluation: WorkspacePolicyEvaluation;
+  samples?: SampleFileEntry[];
   initialError?: string | null;
 }
 
@@ -45,6 +48,7 @@ const emptySubscribe = () => () => {};
 export function DashboardClient({
   initialReceipts,
   initialPolicyEvaluation,
+  samples = [],
   initialError = null,
 }: DashboardClientProps) {
   const { displayName, currency, dateRangeFilter } = useWorkspace();
@@ -101,9 +105,12 @@ export function DashboardClient({
       header: 'Merchant',
       render: (row) => (
         <div className="min-w-0">
-          <p className="font-medium text-[var(--color-text-primary)] truncate max-w-[200px]">
-            {row.merchant ?? '—'}
-          </p>
+          <div className="flex items-center gap-1.5">
+            <p className="font-medium text-[var(--color-text-primary)] truncate max-w-[180px]">
+              {row.merchant ?? '—'}
+            </p>
+            {row.is_demo && <Badge variant="neutral">Demo</Badge>}
+          </div>
           <p className="text-xs text-[var(--color-text-muted)] truncate max-w-[200px]">
             {row.file_name}
           </p>
@@ -178,13 +185,30 @@ export function DashboardClient({
     metrics.possibleDuplicatesCount +
     policyAlertsCount;
 
+  const demoIncludedCount = React.useMemo(
+    () =>
+      partitionReceipts(receipts, {
+        dateRange: dateRangeFilter,
+        targetCurrency: currency,
+      }).included.filter((r) => r.is_demo).length,
+    [receipts, dateRangeFilter, currency]
+  );
+
   const spendSublabel = React.useMemo(() => {
-    const base = `${metrics.confirmedCount} confirmed`;
-    if (metrics.excludedTotalCount > 0) {
-      return `${base} · ${metrics.excludedTotalCount} excluded (${metrics.awaitingReviewCount} awaiting review, ${metrics.unconvertedConfirmedCount} conversion failed)`;
+    const parts: string[] = [`${metrics.confirmedCount} confirmed`];
+    if (demoIncludedCount > 0) {
+      parts.push(
+        `Includes ${demoIncludedCount} demo receipt${demoIncludedCount === 1 ? '' : 's'}`
+      );
     }
-    return base;
+    if (metrics.excludedTotalCount > 0) {
+      parts.push(
+        `${metrics.excludedTotalCount} excluded (${metrics.awaitingReviewCount} awaiting review, ${metrics.unconvertedConfirmedCount} conversion failed)`
+      );
+    }
+    return parts.join(' · ');
   }, [
+    demoIncludedCount,
     metrics.awaitingReviewCount,
     metrics.confirmedCount,
     metrics.excludedTotalCount,
@@ -233,6 +257,13 @@ export function DashboardClient({
         </div>
       ) : (
         <>
+          {receipts.length === 0 && samples.length > 0 && (
+            <TrySamplesCard
+              samples={samples}
+              onLoaded={() => void fetchReceipts()}
+            />
+          )}
+
           {/* Four Stat Cards */}
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
             <StatCard

@@ -1254,6 +1254,7 @@ export function buildSourcesFromReceiptIds(
             : null,
       target_currency: r.target_currency || r.original_currency || targetCurrency,
       category: r.category,
+      is_demo: r.is_demo,
     });
   }
 

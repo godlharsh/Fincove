@@ -2,6 +2,7 @@ import { redirect } from 'next/navigation';
 import { createClient } from '@/lib/supabase/server';
 import { DashboardClient } from '@/components/dashboard/dashboard-client';
 import { evaluateUserPolicies, loadUserPolicies } from '@/lib/policies';
+import { listSampleFiles } from '@/lib/demo';
 import type { Receipt } from '@/types/database';
 
 export const dynamic = 'force-dynamic';
@@ -16,13 +17,14 @@ export default async function DashboardPage() {
     redirect('/login');
   }
 
-  const [receiptsRes, policiesRes] = await Promise.all([
+  const [receiptsRes, policiesRes, samples] = await Promise.all([
     supabase
       .from('receipts')
       .select('*')
       .eq('user_id', user.id)
       .order('created_at', { ascending: false }),
     loadUserPolicies(supabase, user.id),
+    listSampleFiles(),
   ]);
 
   const rows = (receiptsRes.data ?? []) as Receipt[];
@@ -41,6 +43,7 @@ export default async function DashboardPage() {
       key={syncKey}
       initialReceipts={rows}
       initialPolicyEvaluation={evaluation}
+      samples={samples}
       initialError={
         receiptsRes.error?.message || policiesRes.error || null
       }

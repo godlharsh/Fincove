@@ -30,6 +30,7 @@ import {
 import {
   getDateRangeLabel,
   getSpendingSummary,
+  partitionReceipts,
   spendingByCategory,
   spendingByMerchant,
   spendingByOriginalCurrency,
@@ -80,6 +81,15 @@ export function AnalyticsClient({
   const filters = React.useMemo(
     () => ({ dateRange: dateRangeFilter, targetCurrency: currency }),
     [dateRangeFilter, currency]
+  );
+
+  const partitioned = React.useMemo(
+    () => partitionReceipts(receipts, filters),
+    [receipts, filters]
+  );
+  const demoIncludedCount = React.useMemo(
+    () => partitioned.included.filter((r) => r.is_demo).length,
+    [partitioned.included]
   );
 
   const summary = React.useMemo(
@@ -253,7 +263,13 @@ export function AnalyticsClient({
               label="Total Spend"
               value={formatCurrency(summary.totalConverted, currency)}
               icon={<Wallet className="h-4 w-4" />}
-              sublabel={`${rangeLabel} · confirmed & converted`}
+              sublabel={
+                demoIncludedCount > 0
+                  ? `${rangeLabel} · Includes ${demoIncludedCount} demo receipt${
+                      demoIncludedCount === 1 ? '' : 's'
+                    }`
+                  : `${rangeLabel} · confirmed & converted`
+              }
             />
             <StatCard
               label="Receipts Counted"

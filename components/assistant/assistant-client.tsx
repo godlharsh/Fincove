@@ -279,9 +279,16 @@ export function AssistantClient() {
                                   className="flex items-center justify-between gap-2 rounded-[6px] border border-[var(--color-border)] bg-[var(--color-surface)] px-2.5 py-2 text-xs hover:border-[var(--color-accent)] transition-colors"
                                 >
                                   <div className="min-w-0">
-                                    <p className="font-medium text-[var(--color-text-primary)] truncate">
-                                      {src.merchant ?? 'Receipt'}
-                                    </p>
+                                    <div className="flex items-center gap-1.5">
+                                      <p className="font-medium text-[var(--color-text-primary)] truncate">
+                                        {src.merchant ?? 'Receipt'}
+                                      </p>
+                                      {src.is_demo && (
+                                        <Badge variant="neutral" className="text-[10px]">
+                                          Demo
+                                        </Badge>
+                                      )}
+                                    </div>
                                     <p className="text-[11px] text-[var(--color-text-muted)] truncate">
                                       {formatShortDate(src.date)} ·{' '}
                                       {src.category ?? 'Uncategorized'}
