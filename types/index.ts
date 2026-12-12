@@ -20,7 +20,10 @@ export interface CurrencySpendTotal {
 }
 
 export interface DashboardMetrics {
-  spendByCurrency: CurrencySpendTotal[];
+  confirmedSpend: number | null;
+  confirmedCount: number;
+  awaitingReviewCount: number;
+  unconvertedConfirmedCount: number;
   currency: string;
   receiptsCount: number;
   receiptsProcessedCount: number;

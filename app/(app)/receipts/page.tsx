@@ -16,6 +16,15 @@ export default async function ReceiptsPage() {
   }
 
   const { receipts, error } = await loadUserReceiptsWithDetails(supabase, user.id);
+  const syncKey = receipts
+    .map((r) => `${r.id}:${r.status}:${r.converted_amount ?? ''}:${r.updated_at}`)
+    .join('|');
 
-  return <ReceiptsClient initialReceipts={receipts} initialError={error} />;
+  return (
+    <ReceiptsClient
+      key={syncKey}
+      initialReceipts={receipts}
+      initialError={error}
+    />
+  );
 }

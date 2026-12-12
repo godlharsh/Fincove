@@ -7,6 +7,7 @@ import {
   type DuplicateCandidate,
 } from '@/lib/validation';
 import { ExtractionError, extractReceiptWithGemini } from '@/lib/ai/extract-receipt';
+import { computeReceiptConversion } from '@/lib/fx';
 import { ACCEPTED_MIME_TYPES, MAX_FILE_SIZE_BYTES } from '@/lib/constants';
 import type { Json, Receipt, ReceiptLineItem, ValidationFlag } from '@/types/database';
 
@@ -170,6 +171,21 @@ export async function POST(
       data: extraction as unknown as Json,
     };
 
+    // Fetch user's target currency and run historical FX conversion (never blocks saving)
+    const { data: settingsRow } = await supabase
+      .from('user_settings')
+      .select('default_currency')
+      .eq('user_id', user.id)
+      .maybeSingle<{ default_currency: string }>();
+
+    const targetCurrency = settingsRow?.default_currency || 'INR';
+    const conversion = await computeReceiptConversion(supabase, {
+      total_amount: extraction.total_amount,
+      original_currency: extraction.original_currency,
+      receipt_date: extraction.receipt_date,
+      target_currency: targetCurrency,
+    });
+
     const { data: updatedReceipt, error: updateError } = await supabase
       .from('receipts')
       .update({
@@ -188,6 +204,8 @@ export async function POST(
         extracted_at: new Date().toISOString(),
         raw_extraction: rawExtractionPayload,
         extraction_error: null,
+        user_edited_fields: [],
+        ...conversion,
       })
       .eq('id', receipt.id)
       .eq('user_id', user.id)

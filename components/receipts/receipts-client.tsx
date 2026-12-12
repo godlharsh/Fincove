@@ -17,6 +17,7 @@ import {
   AlertTriangle,
   Info,
   CheckCircle2,
+  ClipboardEdit,
 } from 'lucide-react';
 import { PageHeader } from '@/components/ui/page-header';
 import { Button } from '@/components/ui/button';
@@ -296,8 +297,8 @@ export function ReceiptsClient({
       ),
     },
     {
-      key: 'amount',
-      header: 'Amount',
+      key: 'original_amount',
+      header: 'Original amount',
       align: 'right',
       render: (row) => (
         <span className="font-medium text-[var(--color-text-primary)]">
@@ -305,6 +306,28 @@ export function ReceiptsClient({
             ? formatCurrency(Number(row.total_amount), row.original_currency)
             : '—'}
         </span>
+      ),
+    },
+    {
+      key: 'converted_amount',
+      header: 'Converted amount',
+      align: 'right',
+      render: (row) => (
+        <div className="flex flex-col items-end">
+          <span className="font-medium text-[var(--color-text-primary)]">
+            {row.converted_amount !== null
+              ? formatCurrency(
+                  Number(row.converted_amount),
+                  row.target_currency || 'INR'
+                )
+              : '—'}
+          </span>
+          {row.conversion_error && (
+            <span className="text-[11px] text-[var(--color-danger)]">
+              Conversion failed
+            </span>
+          )}
+        </div>
       ),
     },
     {
@@ -387,6 +410,16 @@ export function ReceiptsClient({
                 {row.status === 'failed' ? 'Retry scan' : 'Scan'}
               </Button>
             )}
+            <Link href={`/receipts/${row.id}/review`}>
+              <Button
+                variant="outline"
+                size="sm"
+                className="min-h-[40px]"
+                leftIcon={<ClipboardEdit className="h-3.5 w-3.5" />}
+              >
+                Review
+              </Button>
+            </Link>
             <Button
               variant="ghost"
               size="sm"
@@ -519,6 +552,15 @@ export function ReceiptsClient({
         footer={
           viewerReceipt && (
             <>
+              <Link href={`/receipts/${viewerReceipt.id}/review`}>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  leftIcon={<ClipboardEdit className="h-3.5 w-3.5" />}
+                >
+                  Open in Review
+                </Button>
+              </Link>
               {(viewerReceipt.status === 'uploaded' || viewerReceipt.status === 'failed') && (
                 <Button
                   variant="outline"
@@ -716,6 +758,44 @@ export function ReceiptsClient({
                     'category'
                   )}
                 </div>
+              </div>
+
+              {/* Conversion summary */}
+              <div className="space-y-2">
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--color-text-muted)]">
+                  Currency conversion
+                </h3>
+                {viewerReceipt.conversion_error ? (
+                  <div className="rounded-[8px] border border-[#FECACA] bg-[#FEF2F2]/70 px-3 py-2.5 text-xs text-[#991B1B]">
+                    {viewerReceipt.conversion_error}
+                  </div>
+                ) : viewerReceipt.converted_amount !== null &&
+                  viewerReceipt.total_amount !== null ? (
+                  <div className="rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface-muted)]/50 px-3 py-2.5 text-xs space-y-1">
+                    <p className="font-medium text-[var(--color-text-primary)] tabular-nums">
+                      {formatCurrency(
+                        Number(viewerReceipt.total_amount),
+                        viewerReceipt.original_currency
+                      )}{' '}
+                      →{' '}
+                      {formatCurrency(
+                        Number(viewerReceipt.converted_amount),
+                        viewerReceipt.target_currency || 'INR'
+                      )}
+                    </p>
+                    <p className="text-[var(--color-text-muted)] tabular-nums">
+                      Rate {viewerReceipt.exchange_rate ?? '—'} on{' '}
+                      {viewerReceipt.rate_date
+                        ? formatShortDate(viewerReceipt.rate_date)
+                        : '—'}{' '}
+                      · Exchange rates: Frankfurter (frankfurter.dev)
+                    </p>
+                  </div>
+                ) : (
+                  <div className="rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface-muted)]/50 px-3 py-2.5 text-xs text-[var(--color-text-muted)]">
+                    Pending amount, currency, or receipt date.
+                  </div>
+                )}
               </div>
 
               {/* Validation flags */}

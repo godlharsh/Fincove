@@ -68,9 +68,23 @@ export interface Receipt {
   image_quality: ImageQuality | null;
   extracted_at: string | null;
   raw_extraction: Record<string, Json> | null;
+  confirmed_at: string | null;
+  user_edited_fields: string[] | null;
+  conversion_error: string | null;
   is_demo: boolean;
   created_at: string;
   updated_at: string;
+}
+
+export interface ExchangeRateRow {
+  id: string;
+  base: string;
+  quote: string;
+  requested_date: string;
+  rate_date: string;
+  rate: number;
+  source: string;
+  fetched_at: string;
 }
 
 export interface ReceiptLineItem {

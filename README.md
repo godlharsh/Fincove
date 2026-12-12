@@ -4,19 +4,19 @@
 
 FINCOVE is an expense management and receipt vault web application built for a 48-hour hackathon.
 
-**Current status (Phase 2 — AI Extraction, Validation & Duplicate Detection):**
+**Current status (Phase 3 — Human Review, Historical FX Conversion & Recalculation):**
 - Authenticated workspace using Supabase Auth (email & password signup, login, logout, and route protection).
 - Private, row-level-isolated PostgreSQL schema and private Storage bucket (`receipts`).
 - Multi-receipt upload pipeline with client-side SHA-256 hashing, pre-upload duplicate warnings, file validation (JPG, PNG, PDF up to 10 MB, 20 files per batch), real upload progress events, automatic queued AI scanning (max 2 concurrent), and retryable failures.
 - Server-only Gemini multimodal extraction (`POST /api/receipts/[id]/extract`), deterministic validation rules, and post-extraction duplicate detection.
-- Receipts vault with read-only extracted field detail dialog, confidence badges, validation flags, line items table, file preview, manual scan/retry, and paired DB + Storage deletion.
-- Honest, database-backed Dashboard (grouped original-currency totals, Needs Review & Receipts Processed counts, Attention Needed panel) and Settings (default reporting currency).
+- Review Queue (`/review`) and split-screen Review & Correction screen (`/receipts/[id]/review`) with live validation, edited-field tracking, line-item editing, historical FX conversion, and confirmation controls.
+- Single-source-of-truth Dashboard totals over confirmed receipts in the user's default reporting currency, plus batch re-conversion on currency changes.
 
-Features planned for later phases (manual field editing & review queue confirmation, currency conversion, charts, policy evaluation, split expenses, AI assistant, and report exports) remain marked **Soon** or empty until Phase 3+.
+Features planned for later phases (analytics charts, policy evaluation, split expenses, AI assistant, and report exports) remain marked **Soon** or empty until Phase 4+.
 
 ## Problem Statement
 
-Individuals and small teams often lose track of receipts scattered across emails, messaging apps, and camera rolls—leading to missing expense records, duplicate submissions, and time-consuming manual reconciliation. FINCOVE provides one calm, verifiable ledger where every receipt is stored securely, transcribed conservatively, validated deterministically, and deduplicated before approval.
+Individuals and small teams often lose track of receipts scattered across emails, messaging apps, and camera rolls—leading to missing expense records, duplicate submissions, and time-consuming manual reconciliation. FINCOVE provides one calm, verifiable ledger where every receipt is stored securely, transcribed conservatively, converted using auditable historical FX rates, and reviewed before confirmation.
 
 ## Planned Architecture
 
@@ -24,23 +24,36 @@ Individuals and small teams often lose track of receipts scattered across emails
 upload → validation → AI extraction → review → conversion → storage → analytics/reports
 ```
 
-Phase 1 established upload, storage, auth, and the app shell; Phase 2 implements **AI extraction → deterministic validation → duplicate detection** while leaving review editing, currency conversion, and analytics charts for Phase 3+.
+Phase 3 completes **review → historical currency conversion → recalculation** while keeping analytics charts, policies, splits, and exports for Phases 4–5.
 
 ## AI Extraction
 
-- **Model & SDK:** Server-side `@google/genai` SDK calling `GEMINI_MODEL` (default `gemini-2.5-flash`) with `temperature: 0`, strict JSON `responseSchema`, and `inlineData` for JPG, PNG, and PDF receipts (up to 10 MB). `GEMINI_API_KEY` stays strictly server-side.
-- **No-guessing rule:** The model transcribes only visibly printed text. Absent, cropped, or ambiguous values (such as ambiguous `DD/MM` vs `MM/DD` dates or unclear currency symbols) must remain `null` and receive low confidence rather than being guessed.
-- **Per-field confidence:** Every extraction outputs a `0`–`1` confidence score for `merchant`, `receipt_date`, `total_amount`, `original_currency`, `tax_amount`, and `category` (rendered in the UI as High `>= 0.85`, Medium `0.6–0.85`, Low `< 0.6`, or `Not found`).
+- **Model & SDK:** Server-side `@google/genai` SDK calling `GEMINI_MODEL` (default `gemini-2.5-flash`, configurable in `.env.local`) with `temperature: 0`, strict JSON `responseSchema`, and `inlineData` for JPG, PNG, and PDF receipts (up to 10 MB). `GEMINI_API_KEY` stays strictly server-side.
+- **No-guessing rule:** The model transcribes only visibly printed text. Absent, cropped, or ambiguous values (such as ambiguous `DD/MM` vs `MM/DD` dates or unclear currency symbols) remain `null` and receive low confidence rather than being guessed.
+- **Per-field confidence:** Every extraction outputs a `0`–`1` confidence score for `merchant`, `receipt_date`, `total_amount`, `original_currency`, `tax_amount`, and `category` (rendered as High `>= 0.85`, Medium `0.6–0.85`, Low `< 0.6`, or `Not found`).
 - **Deterministic validation (`lib/validation`):** Pure TypeScript checks flag missing required fields, `poor`/`unreadable` image quality, field confidence `< 0.6`, non-positive or implausibly large totals, future or `> 10`-year-old dates, `tax > total`, invalid ISO 4217 currency codes, and line-item sum mismatches (`> max(1%, 0.05)`).
 - **Duplicate detection:** Checks both exact SHA-256 `file_hash` matches and content matches (normalized lowercase punctuation-stripped merchant + `receipt_date` + `total_amount` + `original_currency`), linking `duplicate_of` to the earliest receipt and flagging `POSSIBLE_DUPLICATE` without auto-deleting anything.
-- **Known limits:** Free-tier Gemini quotas can rate-limit large batches (uploads automatically cap extraction concurrency at 2 and retry transient 429/5xx errors up to 2 times); multi-currency conversion and manual field editing are not yet implemented, so Dashboard Spend displays totals grouped by original currency and charts remain empty until Phase 3.
+
+## Currency Conversion
+
+- **Source & attribution:** Exchange rates are fetched exclusively from the **Frankfurter v2 API** (`https://api.frankfurter.dev/v2/rate/{base}/{quote}?date={YYYY-MM-DD}`), with no API key required. Exchange rates: Frankfurter (frankfurter.dev).
+- **No AI-generated rates:** AI models never produce, estimate, or calculate exchange rates or converted amounts. All conversion math uses exact integer-scaled BigInt decimal multiplication (`lib/fx/convert.ts`), rounding half-up to 2 decimal places (or 0 decimal places for zero-decimal currencies such as `JPY`).
+- **Original vs converted separation:** `total_amount` and `original_currency` are never overwritten. `converted_amount`, `target_currency`, `exchange_rate`, `rate_date`, and `conversion_error` are stored separately. Same-currency pairs use rate `1` (`identity`) with no API call.
+- **Rate cache & weekend handling:** Fetched rates are cached in PostgreSQL (`exchange_rates`, keyed by `(base, quote, requested_date)`). When a receipt date falls on a weekend or holiday and the API returns an earlier published date, that published `rate_date` is stored and highlighted in the UI.
+- **Known limits:** Future receipt dates and currencies unsupported by Frankfurter fail cleanly with a readable `conversion_error` and a Retry button without discarding edits. Changing the default reporting currency triggers a streaming batch re-conversion across all eligible receipts with `(from, date)` deduplication.
+
+## Human Review
+
+- **Review Queue (`/review`):** Lists all `needs_review` receipts newest-first with flag counts, severity colors, and duplicate indicators.
+- **Review screen (`/receipts/[id]/review`):** Displays the original image (with zoom/pan) or PDF beside editable receipt fields and line items. `raw_extraction` stays untouched as the AI baseline while user changes are tracked in `user_edited_fields` with `"Edited"` badges.
+- **Confirmation & confirmed-only totals:** Confirming requires merchant, date, total, original currency, successful FX conversion, and explicit acknowledgement of warning/error flags. Dashboard **Total Spend** sums `converted_amount` strictly across `confirmed` receipts in the target currency, while confirmed receipts remain editable and automatically recalculate on save.
 
 ## Tech Stack
 
 - **Framework:** Next.js 16 (App Router), React 19, TypeScript (strict)
 - **Styling:** Tailwind CSS v4 with CSS design tokens
 - **Backend & Storage:** Supabase (`@supabase/supabase-js`, `@supabase/ssr`) — PostgreSQL with Row Level Security, Auth, and private Storage
-- **AI Extraction:** Google Gemini API (`@google/genai`)
+- **AI Extraction & FX:** Google Gemini API (`@google/genai`), Frankfurter v2 API (`frankfurter.dev`)
 - **Validation, Testing & Utilities:** Zod, Vitest, date-fns, Recharts, Lucide React
 
 ## Setup & Environment Variables
@@ -65,8 +78,9 @@ Phase 1 established upload, storage, auth, and the app shell; Phase 2 implements
    Open the SQL Editor in your Supabase Dashboard and execute in order:
    1. `supabase/migrations/001_init.sql`
    2. `supabase/migrations/002_extraction.sql`
+   3. `supabase/migrations/003_conversion.sql`
 
-4. **Run the development server & tests**
+4. **Run tests & development server**
 
    ```bash
    npm test

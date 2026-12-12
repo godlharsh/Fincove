@@ -1,10 +1,6 @@
 import { subDays } from 'date-fns';
 import type { Receipt } from '@/types/database';
-import type {
-  CurrencySpendTotal,
-  DashboardMetrics,
-  DateRangeKey,
-} from '@/types';
+import type { DashboardMetrics, DateRangeKey } from '@/types';
 
 export function getDateRangeCutoff(
   range: DateRangeKey,
@@ -26,33 +22,40 @@ export function buildDashboardMetrics(
   receipts: Receipt[],
   defaultCurrency: string
 ): DashboardMetrics {
-  const byCurrency = new Map<string, { amount: number; count: number }>();
+  const targetCurrency = (defaultCurrency || 'INR').trim().toUpperCase();
 
-  for (const r of receipts) {
-    if (r.total_amount === null || r.total_amount === undefined) continue;
-    const numeric = Number(r.total_amount);
-    if (!Number.isFinite(numeric)) continue;
-    const code = r.original_currency?.trim().toUpperCase() || 'Unspecified';
-    const current = byCurrency.get(code) ?? { amount: 0, count: 0 };
-    current.amount += numeric;
-    current.count += 1;
-    byCurrency.set(code, current);
+  const confirmedReceipts = receipts.filter((r) => r.status === 'confirmed');
+  const awaitingReviewCount = receipts.filter(
+    (r) => r.status === 'needs_review'
+  ).length;
+
+  let confirmedSpendSum = 0;
+  let convertedConfirmedCount = 0;
+  let unconvertedConfirmedCount = 0;
+
+  for (const r of confirmedReceipts) {
+    const matchesTarget =
+      !r.target_currency ||
+      r.target_currency.trim().toUpperCase() === targetCurrency;
+
+    if (
+      matchesTarget &&
+      r.converted_amount !== null &&
+      r.converted_amount !== undefined &&
+      Number.isFinite(Number(r.converted_amount))
+    ) {
+      confirmedSpendSum += Number(r.converted_amount);
+      convertedConfirmedCount += 1;
+    } else {
+      unconvertedConfirmedCount += 1;
+    }
   }
 
-  const spendByCurrency: CurrencySpendTotal[] = Array.from(byCurrency.entries())
-    .sort(([, a], [, b]) => b.amount - a.amount)
-    .map(([currency, info]) => ({
-      currency,
-      amount: Number(info.amount.toFixed(2)),
-      count: info.count,
-    }));
+  const confirmedSpend =
+    convertedConfirmedCount > 0 ? Number(confirmedSpendSum.toFixed(2)) : null;
 
   const receiptsProcessedCount = receipts.filter(
     (r) => r.status === 'confirmed' || r.status === 'needs_review'
-  ).length;
-
-  const needsReviewCount = receipts.filter(
-    (r) => r.status === 'needs_review'
   ).length;
 
   const hashCounts = new Map<string, number>();
@@ -68,13 +71,16 @@ export function buildDashboardMetrics(
         r.validation_flags.some((flag) => flag.code === 'POSSIBLE_DUPLICATE'))
   ).length;
 
-  // Charts remain honest empty states until Phase 3 currency conversion & reporting
+  // Charts remain honest empty states until Phase 4
   return {
-    spendByCurrency,
-    currency: defaultCurrency || 'INR',
+    confirmedSpend,
+    confirmedCount: confirmedReceipts.length,
+    awaitingReviewCount,
+    unconvertedConfirmedCount,
+    currency: targetCurrency,
     receiptsCount: receipts.length,
     receiptsProcessedCount,
-    needsReviewCount,
+    needsReviewCount: awaitingReviewCount,
     possibleDuplicatesCount,
     policyAlertsCount: 0,
     spendingOverTime: [],

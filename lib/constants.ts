@@ -58,7 +58,7 @@ export const NAV_ITEMS: NavItemConfig[] = [
   { id: 'dashboard', label: 'Dashboard', href: '/', enabled: true },
   { id: 'receipts', label: 'Receipts', href: '/receipts', enabled: true },
   { id: 'upload', label: 'Upload', href: '/upload', enabled: true },
-  { id: 'review-queue', label: 'Review Queue', href: '/review-queue', enabled: false },
+  { id: 'review-queue', label: 'Review Queue', href: '/review', enabled: true },
   { id: 'analytics', label: 'Analytics', href: '/analytics', enabled: false },
   { id: 'ai-assistant', label: 'AI Assistant', href: '/ai-assistant', enabled: false },
   { id: 'expense-policies', label: 'Expense Policies', href: '/policies', enabled: false },

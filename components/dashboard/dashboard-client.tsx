@@ -174,18 +174,17 @@ export function DashboardClient({
   const attentionCount =
     metrics.needsReviewCount + metrics.possibleDuplicatesCount;
 
-  const formattedSpendSummary = React.useMemo(() => {
-    if (metrics.spendByCurrency.length === 0) return null;
-    return metrics.spendByCurrency
-      .map((entry) => {
-        const formattedNumber = new Intl.NumberFormat('en-IN', {
-          minimumFractionDigits: entry.currency === 'JPY' ? 0 : 2,
-          maximumFractionDigits: entry.currency === 'JPY' ? 0 : 2,
-        }).format(entry.amount);
-        return `${entry.currency} ${formattedNumber}`;
-      })
-      .join(' · ');
-  }, [metrics.spendByCurrency]);
+  const spendSublabel = React.useMemo(() => {
+    const base = `${metrics.confirmedCount} confirmed, ${metrics.awaitingReviewCount} awaiting review`;
+    if (metrics.unconvertedConfirmedCount > 0) {
+      return `${base} · ${metrics.unconvertedConfirmedCount} could not be converted`;
+    }
+    return base;
+  }, [
+    metrics.awaitingReviewCount,
+    metrics.confirmedCount,
+    metrics.unconvertedConfirmedCount,
+  ]);
 
   return (
     <div className="space-y-6">
@@ -233,14 +232,14 @@ export function DashboardClient({
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
             <StatCard
               label="Total Spend"
-              value={formattedSpendSummary ?? 'No data yet'}
-              muted={formattedSpendSummary === null}
-              icon={<Wallet className="h-4 w-4" />}
-              sublabel={
-                formattedSpendSummary === null
-                  ? 'Awaiting receipt extraction'
-                  : `Grouped by original currency (${metrics.spendByCurrency.length})`
+              value={
+                metrics.confirmedSpend === null
+                  ? 'No data yet'
+                  : formatCurrency(metrics.confirmedSpend, metrics.currency)
               }
+              muted={metrics.confirmedSpend === null}
+              icon={<Wallet className="h-4 w-4" />}
+              sublabel={spendSublabel}
             />
 
             <StatCard
@@ -368,7 +367,7 @@ export function DashboardClient({
                   <div className="space-y-3">
                     {metrics.needsReviewCount > 0 && (
                       <Link
-                        href="/receipts"
+                        href="/review"
                         className="flex items-center justify-between gap-3 rounded-[8px] border border-[#FDE68A] bg-[#FFFBEB]/60 px-3.5 py-3 hover:bg-[#FFFBEB] transition-colors duration-150"
                       >
                         <div className="flex items-center gap-2.5 min-w-0">
@@ -390,7 +389,7 @@ export function DashboardClient({
 
                     {metrics.possibleDuplicatesCount > 0 && (
                       <Link
-                        href="/receipts"
+                        href="/review"
                         className="flex items-center justify-between gap-3 rounded-[8px] border border-[#FECACA] bg-[#FEF2F2]/60 px-3.5 py-3 hover:bg-[#FEF2F2] transition-colors duration-150"
                       >
                         <div className="flex items-center gap-2.5 min-w-0">

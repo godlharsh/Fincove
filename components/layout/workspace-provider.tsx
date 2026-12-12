@@ -6,12 +6,41 @@ import type { DateRangeKey } from '@/types';
 import { dateRangeSchema } from '@/lib/validation';
 import { useToast } from '@/components/ui/toast';
 
+export interface ReconvertFailure {
+  id: string;
+  file_name: string;
+  merchant: string | null;
+  reason: string;
+}
+
+export interface ReconvertSummary {
+  totalEligible: number;
+  convertedCount: number;
+  failedCount: number;
+  skippedCount: number;
+  targetCurrency: string;
+  failures: ReconvertFailure[];
+}
+
+export interface ReconvertState {
+  isRunning: boolean;
+  completed: number;
+  total: number;
+  targetCurrency: string | null;
+  summary: ReconvertSummary | null;
+  error: string | null;
+}
+
 interface WorkspaceContextValue {
   displayName: string;
   email: string;
   currency: string;
+  needsReviewCount: number;
   isUpdatingCurrency: boolean;
   updateCurrency: (nextCurrency: string) => Promise<void>;
+  reconvertState: ReconvertState;
+  retryFailedReconversions: () => Promise<void>;
+  dismissReconvertSummary: () => void;
   dateRange: DateRangeKey;
   setDateRange: (nextRange: DateRangeKey) => void;
 }
@@ -22,6 +51,7 @@ export interface WorkspaceProviderProps {
   initialDisplayName: string;
   initialEmail: string;
   initialCurrency: string;
+  initialNeedsReviewCount?: number;
   children: React.ReactNode;
 }
 
@@ -29,6 +59,7 @@ export function WorkspaceProvider({
   initialDisplayName,
   initialEmail,
   initialCurrency,
+  initialNeedsReviewCount = 0,
   children,
 }: WorkspaceProviderProps) {
   const router = useRouter();
@@ -38,6 +69,14 @@ export function WorkspaceProvider({
 
   const [optimisticCurrency, setOptimisticCurrency] = React.useState<string | null>(null);
   const [isUpdatingCurrency, setIsUpdatingCurrency] = React.useState(false);
+  const [reconvertState, setReconvertState] = React.useState<ReconvertState>({
+    isRunning: false,
+    completed: 0,
+    total: 0,
+    targetCurrency: null,
+    summary: null,
+    error: null,
+  });
 
   const currency = optimisticCurrency ?? (initialCurrency || 'INR');
 
@@ -61,6 +100,126 @@ export function WorkspaceProvider({
     [pathname, router, searchParams]
   );
 
+  const runBatchReconversion = React.useCallback(
+    async (targetCurrency: string, receiptIds?: string[]) => {
+      setReconvertState({
+        isRunning: true,
+        completed: 0,
+        total: receiptIds?.length ?? 0,
+        targetCurrency,
+        summary: null,
+        error: null,
+      });
+
+      try {
+        const response = await fetch('/api/receipts/reconvert', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            target_currency: targetCurrency,
+            ...(receiptIds ? { receipt_ids: receiptIds } : {}),
+          }),
+        });
+
+        if (!response.ok || !response.body) {
+          const errJson = (await response.json().catch(() => null)) as {
+            error?: string;
+          } | null;
+          throw new Error(errJson?.error || 'Batch currency conversion failed.');
+        }
+
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        let finalSummary: ReconvertSummary | null = null;
+
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split('\n');
+          buffer = lines.pop() ?? '';
+
+          for (const rawLine of lines) {
+            const line = rawLine.trim();
+            if (!line) continue;
+            const evt = JSON.parse(line) as
+              | { type: 'start'; total: number; targetCurrency: string }
+              | {
+                  type: 'progress';
+                  completed: number;
+                  total: number;
+                }
+              | { type: 'done'; summary: ReconvertSummary };
+
+            if (evt.type === 'start') {
+              setReconvertState((prev) => ({
+                ...prev,
+                total: evt.total,
+                targetCurrency: evt.targetCurrency,
+              }));
+            } else if (evt.type === 'progress') {
+              setReconvertState((prev) => ({
+                ...prev,
+                completed: evt.completed,
+                total: evt.total,
+              }));
+            } else if (evt.type === 'done') {
+              finalSummary = evt.summary;
+            }
+          }
+        }
+
+        setReconvertState({
+          isRunning: false,
+          completed: finalSummary?.totalEligible ?? 0,
+          total: finalSummary?.totalEligible ?? 0,
+          targetCurrency,
+          summary: finalSummary,
+          error: null,
+        });
+
+        if (finalSummary) {
+          if (finalSummary.totalEligible === 0) {
+            toast({
+              variant: 'success',
+              title: 'Default currency updated',
+              description: `Saved ${targetCurrency}. No eligible receipts needed reconversion.`,
+            });
+          } else if (finalSummary.failedCount === 0) {
+            toast({
+              variant: 'success',
+              title: `${finalSummary.convertedCount} converted to ${targetCurrency}`,
+              description: 'All eligible receipts recalculated using Frankfurter rates.',
+            });
+          } else {
+            toast({
+              variant: 'warning',
+              title: 'Reconversion finished with failures',
+              description: `${finalSummary.convertedCount} converted, ${finalSummary.failedCount} failed.`,
+            });
+          }
+        }
+
+        router.refresh();
+      } catch (err) {
+        const message =
+          err instanceof Error ? err.message : 'Batch reconversion failed.';
+        setReconvertState((prev) => ({
+          ...prev,
+          isRunning: false,
+          error: message,
+        }));
+        toast({
+          variant: 'error',
+          title: 'Reconversion error',
+          description: message,
+        });
+      }
+    },
+    [router, toast]
+  );
+
   const updateCurrency = React.useCallback(
     async (nextCurrency: string) => {
       if (nextCurrency === currency) return;
@@ -82,26 +241,31 @@ export function WorkspaceProvider({
           throw new Error(payload?.error || 'Failed to update default currency.');
         }
 
-        toast({
-          variant: 'success',
-          title: 'Default currency updated',
-          description: `Workspace currency saved as ${nextCurrency}.`,
-        });
-        router.refresh();
+        setIsUpdatingCurrency(false);
+        await runBatchReconversion(nextCurrency);
       } catch (err) {
         setOptimisticCurrency(previous);
+        setIsUpdatingCurrency(false);
         toast({
           variant: 'error',
           title: 'Could not save currency',
           description:
             err instanceof Error ? err.message : 'Please try again.',
         });
-      } finally {
-        setIsUpdatingCurrency(false);
       }
     },
-    [currency, optimisticCurrency, router, toast]
+    [currency, optimisticCurrency, runBatchReconversion, toast]
   );
+
+  const retryFailedReconversions = React.useCallback(async () => {
+    const failedIds = reconvertState.summary?.failures.map((f) => f.id) ?? [];
+    if (failedIds.length === 0) return;
+    await runBatchReconversion(currency, failedIds);
+  }, [currency, reconvertState.summary, runBatchReconversion]);
+
+  const dismissReconvertSummary = React.useCallback(() => {
+    setReconvertState((prev) => ({ ...prev, summary: null, error: null }));
+  }, []);
 
   return (
     <WorkspaceContext.Provider
@@ -109,8 +273,12 @@ export function WorkspaceProvider({
         displayName: initialDisplayName,
         email: initialEmail,
         currency,
+        needsReviewCount: initialNeedsReviewCount,
         isUpdatingCurrency,
         updateCurrency,
+        reconvertState,
+        retryFailedReconversions,
+        dismissReconvertSummary,
         dateRange,
         setDateRange,
       }}

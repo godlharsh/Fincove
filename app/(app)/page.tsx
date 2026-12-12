@@ -37,10 +37,15 @@ export default async function DashboardPage({
   }
 
   const { data, error } = await query;
+  const rows = (data ?? []) as Receipt[];
+  const syncKey = rows
+    .map((r) => `${r.id}:${r.status}:${r.converted_amount ?? ''}:${r.updated_at}`)
+    .join('|');
 
   return (
     <DashboardClient
-      initialReceipts={(data ?? []) as Receipt[]}
+      key={syncKey}
+      initialReceipts={rows}
       initialError={error ? error.message : null}
     />
   );

@@ -66,6 +66,55 @@ export const receiptIdSchema = z.object({
   id: z.string().uuid('Invalid receipt ID.'),
 });
 
+export const reviewLineItemInputSchema = z.object({
+  id: z.string().uuid().optional(),
+  description: z
+    .string()
+    .trim()
+    .max(300, 'Line item description is too long.')
+    .nullable()
+    .transform((v) => (v && v.length > 0 ? v : null)),
+  quantity: z.number().finite().nullable(),
+  unit_price: z.number().finite().nullable(),
+  amount: z.number().finite().nullable(),
+});
+
+export const receiptReviewPatchSchema = z.object({
+  action: z.enum(['save', 'confirm', 'reconvert']).default('save'),
+  merchant: z
+    .string()
+    .trim()
+    .max(200, 'Merchant name is too long.')
+    .nullable()
+    .transform((v) => (v && v.length > 0 ? v : null)),
+  receipt_date: z
+    .string()
+    .trim()
+    .nullable()
+    .transform((v) => (v && v.length > 0 ? v : null))
+    .refine(
+      (v) => v === null || /^\d{4}-\d{2}-\d{2}$/.test(v),
+      'Receipt date must be YYYY-MM-DD.'
+    ),
+  total_amount: z.number().finite().nullable(),
+  original_currency: z
+    .string()
+    .trim()
+    .nullable()
+    .transform((v) => (v && v.length > 0 ? v.toUpperCase() : null))
+    .refine(
+      (v) => v === null || /^[A-Z]{3}$/.test(v),
+      'Currency must be a 3-letter ISO 4217 code.'
+    ),
+  tax_amount: z.number().finite().nullable(),
+  category: z.enum(RECEIPT_CATEGORIES).nullable(),
+  line_items: z.array(reviewLineItemInputSchema).max(200),
+  acknowledge_warnings: z.boolean().optional(),
+  acknowledge_errors: z.boolean().optional(),
+});
+
+export type ReceiptReviewPatchInput = z.infer<typeof receiptReviewPatchSchema>;
+
 export const extractionLineItemSchema = z.object({
   description: z.string().trim().nullable(),
   quantity: z.number().finite().nullable(),

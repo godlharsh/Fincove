@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { revalidatePath } from 'next/cache';
 import { createClient } from '@/lib/supabase/server';
 import { userSettingsUpdateSchema } from '@/lib/validation';
 import type { UserSettings } from '@/types/database';
@@ -24,6 +25,11 @@ export async function GET() {
     if (error) {
       return NextResponse.json({ error: error.message }, { status: 500 });
     }
+
+    revalidatePath('/');
+    revalidatePath('/receipts');
+    revalidatePath('/review');
+    revalidatePath('/settings');
 
     return NextResponse.json({ settings: data });
   } catch (err) {
@@ -84,6 +90,11 @@ export async function PATCH(request: Request) {
     if (error) {
       return NextResponse.json({ error: error.message }, { status: 500 });
     }
+
+    revalidatePath('/');
+    revalidatePath('/receipts');
+    revalidatePath('/review');
+    revalidatePath('/settings');
 
     return NextResponse.json({ settings: data });
   } catch (err) {

@@ -19,6 +19,7 @@ import {
 import { NAV_ITEMS, type NavItemId } from '@/lib/constants';
 import { Badge } from '@/components/ui/badge';
 import { FincoveLogo } from './logo';
+import { useWorkspace } from './workspace-provider';
 import { cn } from '@/lib/cn';
 
 const NAV_ICONS: Record<NavItemId, React.ReactNode> = {
@@ -41,6 +42,7 @@ interface SidebarContentProps {
 
 function SidebarContent({ onNavigate, onCloseMobile }: SidebarContentProps) {
   const pathname = usePathname();
+  const { needsReviewCount } = useWorkspace();
 
   return (
     <div className="flex h-full flex-col bg-gradient-to-b from-[#0B1B33] to-[#081529] text-white border-r border-[var(--color-navy-border)]">
@@ -74,7 +76,9 @@ function SidebarContent({ onNavigate, onCloseMobile }: SidebarContentProps) {
               item.enabled &&
               (item.href === '/'
                 ? pathname === '/'
-                : pathname === item.href || pathname.startsWith(`${item.href}/`));
+                : item.id === 'review-queue'
+                  ? pathname === '/review' || pathname.endsWith('/review')
+                  : pathname === item.href || pathname.startsWith(`${item.href}/`));
 
             if (!item.enabled) {
               return (
@@ -115,7 +119,15 @@ function SidebarContent({ onNavigate, onCloseMobile }: SidebarContentProps) {
                   >
                     {NAV_ICONS[item.id]}
                   </span>
-                  <span className="truncate">{item.label}</span>
+                  <span className="truncate flex-1">{item.label}</span>
+                  {item.id === 'review-queue' && needsReviewCount > 0 && (
+                    <Badge
+                      variant="warning"
+                      className="text-[10px] px-1.5 py-0 tabular-nums"
+                    >
+                      {needsReviewCount}
+                    </Badge>
+                  )}
                 </Link>
               </li>
             );
@@ -124,8 +136,8 @@ function SidebarContent({ onNavigate, onCloseMobile }: SidebarContentProps) {
       </nav>
 
       <div className="border-t border-[var(--color-navy-border)] px-5 py-3.5 text-[11px] text-[#8299B0]">
-        <p className="font-medium text-[#B7C7D8]">FINCOVE Foundation</p>
-        <p className="mt-0.5 text-[#7D95B0]">Phase 1 · Storage & Vault</p>
+        <p className="font-medium text-[#B7C7D8]">FINCOVE Workspace</p>
+        <p className="mt-0.5 text-[#7D95B0]">Phase 3 · Review & FX</p>
       </div>
     </div>
   );
