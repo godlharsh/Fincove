@@ -1,138 +1,160 @@
-# FINCOVE — Your Expenses, Simplified.
+# FINCOVE
 
-## Overview
+Your Expenses, Simplified.
 
-FINCOVE is an expense management and receipt vault web application built for a 48-hour hackathon.
+FINCOVE is an expense management and receipt reporting web app that scans uploaded receipts with Gemini, verifies totals and duplicates deterministically, converts foreign currencies using historical Frankfurter rates, enforces spending policies, tracks group splits, and exports auditable CSV and PDF reports.
 
-**Current status (Phase 3 — Human Review, Historical FX Conversion & Recalculation):**
-- Authenticated workspace using Supabase Auth (email & password signup, login, logout, and route protection).
-- Private, row-level-isolated PostgreSQL schema and private Storage bucket (`receipts`).
-- Multi-receipt upload pipeline with client-side SHA-256 hashing, pre-upload duplicate warnings, file validation (JPG, PNG, PDF up to 10 MB, 20 files per batch), real upload progress events, automatic queued AI scanning (max 2 concurrent), and retryable failures.
-- Server-only Gemini multimodal extraction (`POST /api/receipts/[id]/extract`), deterministic validation rules, and post-extraction duplicate detection.
-- Review Queue (`/review`) and split-screen Review & Correction screen (`/receipts/[id]/review`) with live validation, edited-field tracking, line-item editing, historical FX conversion, and confirmation controls.
-- Single-source-of-truth Dashboard totals over confirmed receipts in the user's default reporting currency, plus batch re-conversion on currency changes.
+Built solo for Edvinci AI Hackathon 2026 (PS 02: AI Expense Report Agent).
 
-Features planned for later phases (analytics charts, policy evaluation, split expenses, AI assistant, and report exports) remain marked **Soon** or empty until Phase 4+.
+## Links
 
-## Problem Statement
+- Live app: TODO
+- Demo video: TODO
+- Screenshots (dashboard, review screen, assistant): TODO
 
-Individuals and small teams often lose track of receipts scattered across emails, messaging apps, and camera rolls—leading to missing expense records, duplicate submissions, and time-consuming manual reconciliation. FINCOVE provides one calm, verifiable ledger where every receipt is stored securely, transcribed conservatively, converted using auditable historical FX rates, and reviewed before confirmation.
+## The Problem and Our Solution
 
-## Planned Architecture
+Individuals and small teams lose receipts across camera rolls, PDFs, and chats, mix currencies in spreadsheets, and waste hours checking totals and tax rules before filing expense reports. When AI tools guess illegible numbers or invent calculations, finance records become untrustworthy.
 
-```text
-upload → validation → AI extraction → review → conversion → storage → analytics/reports
+FINCOVE stores every receipt in a private per-user vault, uses AI only to transcribe printed receipt fields and understand natural-language questions, and runs all totals, validation rules, currency conversions, policy evaluations, and splits in deterministic server-side code over confirmed records only.
+
+## Features
+
+| Module | Route / API | What it does |
+| :--- | :--- | :--- |
+| Dashboard | `/` | Confirmed-only total spend in default currency, receipt counts, spending charts, attention queue, and policy alerts. |
+| Multi-receipt upload | `/upload`, `/api/receipts` | Drag-and-drop JPG, PNG, and PDF upload (max 10 MB/file, 20/batch), SHA-256 pre-check, real progress, queued auto-scan. |
+| AI receipt scanner | `POST /api/receipts/[id]/extract` | Server-side Gemini multimodal extraction in any language with per-field confidence and retry support. |
+| Smart validation | `lib/validation` | Flags missing fields, low confidence (`< 0.6`), invalid ISO currencies, tax/line-item mismatches, and duplicates. |
+| Review and correction | `/review`, `/receipts/[id]/review` | Side-by-side image/PDF viewer and editable form; tracks user edits while keeping `raw_extraction` intact. |
+| Historical FX conversion | `lib/fx`, `/api/receipts/reconvert` | Fetches historical rates from Frankfurter v2, caches in PostgreSQL, preserves original amounts, batch-reconverts on settings change. |
+| AI spending assistant | `/assistant`, `/api/assistant` | Read-only Gemini function calling over server-computed analytics, policies, and splits with receipt source links. |
+| Expense policies | `/policies`, `/api/policies` | Evaluates `total_limit`, `meal_limit`, `category_limit`, and `restricted_category` rules live in each policy's currency. |
+| Expense splitting | `/splits`, `/api/splits` | Manages members, equal/custom splits on confirmed receipts, exact minor-unit balances, and minimal settle-up transfers. |
+| Analytics | `/analytics` | Confirmed-only daily/weekly/monthly trend chart, category donut, top merchants, currency breakdown, and exclusion counts. |
+| CSV and PDF reports | `/reports`, `/api/reports/csv`, `/api/reports/pdf` | Detailed, summary, and split-balance CSVs (formula-safe UTF-8 BOM) plus paginated Noto Sans PDF reports matching Analytics. |
+| Settings & data management | `/settings`, `/api/settings`, `/api/data/*` | Persists default reporting currency, shows FX source, removes demo receipts, or deletes all receipts with confirmation. |
+
+Email and chat receipt import is **not** implemented; receipts are added via the web uploader. An optional `"Try with sample receipts"` card appears only when receipt files are placed in `public/samples/`; no sample files are bundled in this repository.
+
+## How It Works
+
+```mermaid
+flowchart LR
+  A["Upload (JPG, PNG, PDF)"] --> B["File & SHA-256 Check"]
+  B --> C["Gemini AI Extraction"]
+  C --> D["Rule-Based Validation"]
+  D --> E["Duplicate Detection"]
+  E --> F["Human Review & Edit"]
+  F --> G["Historical FX (Frankfurter)"]
+  G --> H["Confirmed PostgreSQL Vault"]
+  H --> I["Analytics, Assistant, Splits & Reports"]
 ```
 
-Phase 5B completes FINCOVE with **"Try with sample receipts"** (`public/samples/`) and **Settings data management** (`Remove demo data`, `Delete all my receipts`).
+Uploaded files are hashed in the browser, saved to private Supabase Storage, and queued (max 2 concurrent) for server-side Gemini extraction. Deterministic rules in `lib/validation` inspect the extracted fields, line items, and prior user receipts before placing each receipt in the Review Queue (`needs_review`). Only after a user confirms the receipt and Frankfurter v2 historical conversion succeeds does it enter Dashboard totals, Analytics charts, Expense Splits, and CSV/PDF reports. Unconfirmed or failed-FX receipts remain explicitly listed in exclusion counts so nothing is silently dropped.
 
-## AI Extraction
+## Where AI Is Used, and Where It Is Not
 
-- **Model & SDK:** Server-side `@google/genai` SDK calling `GEMINI_MODEL` (default `gemini-2.5-flash`, configurable in `.env.local`) with `temperature: 0`, strict JSON `responseSchema`, and `inlineData` for JPG, PNG, and PDF receipts (up to 10 MB). `GEMINI_API_KEY` stays strictly server-side.
-- **No-guessing rule:** The model transcribes only visibly printed text. Absent, cropped, or ambiguous values (such as ambiguous `DD/MM` vs `MM/DD` dates or unclear currency symbols) remain `null` and receive low confidence rather than being guessed.
-- **Per-field confidence:** Every extraction outputs a `0`–`1` confidence score for `merchant`, `receipt_date`, `total_amount`, `original_currency`, `tax_amount`, and `category` (rendered as High `>= 0.85`, Medium `0.6–0.85`, Low `< 0.6`, or `Not found`).
-- **Deterministic validation (`lib/validation`):** Pure TypeScript checks flag missing required fields, `poor`/`unreadable` image quality, field confidence `< 0.6`, non-positive or implausibly large totals, future or `> 10`-year-old dates, `tax > total`, invalid ISO 4217 currency codes, and line-item sum mismatches (`> max(1%, 0.05)`).
-- **Duplicate detection:** Checks both exact SHA-256 `file_hash` matches and content matches (normalized lowercase punctuation-stripped merchant + `receipt_date` + `total_amount` + `original_currency`), linking `duplicate_of` to the earliest receipt and flagging `POSSIBLE_DUPLICATE` without auto-deleting anything.
+| AI (Gemini) | Code (not AI) |
+| :--- | :--- |
+| Reads printed fields and line items from receipts in any language | All money arithmetic (`BigInt` minor units / scaled integers) |
+| Outputs a `0`–`1` confidence score per extracted field | Deterministic validation rules and line-item subtotal/tax checks |
+| Interprets user questions and date ranges in `/assistant` | Duplicate file-hash and normalized content detection |
+| Chooses read-only tool calls and drafts plain-English answers | Historical FX fetching, caching, policy evaluation, splits, and totals |
 
-## Currency Conversion
+Safeguards:
+- Unreadable, cropped, or missing receipt fields stay `null` and receive validation flags rather than guessed values.
+- The AI assistant writes `{{placeholder}}` tokens that the server replaces with server-computed figures; ungrounded numbers or leftover tokens trigger regeneration or a deterministic server-built summary.
+- Every assistant response states the checked date range and confirmed/excluded receipt basis and links directly to its underlying receipts.
 
-- **Source & attribution:** Exchange rates are fetched exclusively from the **Frankfurter v2 API** (`https://api.frankfurter.dev/v2/rate/{base}/{quote}?date={YYYY-MM-DD}`), with no API key required. Exchange rates: Frankfurter (frankfurter.dev).
-- **No AI-generated rates:** AI models never produce, estimate, or calculate exchange rates or converted amounts. All conversion math uses exact integer-scaled BigInt decimal multiplication (`lib/fx/convert.ts`), rounding half-up to 2 decimal places (or 0 decimal places for zero-decimal currencies such as `JPY`).
-- **Original vs converted separation:** `total_amount` and `original_currency` are never overwritten. `converted_amount`, `target_currency`, `exchange_rate`, `rate_date`, and `conversion_error` are stored separately. Same-currency pairs use rate `1` (`identity`) with no API call.
-- **Rate cache & weekend handling:** Fetched rates are cached in PostgreSQL (`exchange_rates`, keyed by `(base, quote, requested_date)`). When a receipt date falls on a weekend or holiday and the API returns an earlier published date, that published `rate_date` is stored and highlighted in the UI.
-- **Known limits:** Future receipt dates and currencies unsupported by Frankfurter fail cleanly with a readable `conversion_error` and a Retry button without discarding edits. Changing the default reporting currency triggers a streaming batch re-conversion across all eligible receipts with `(from, date)` deduplication.
+## How This Project Was Built with AI
 
-## Human Review
+- **Claude** served as planning partner and prompt engineer: breaking down requirements, designing the architecture and build order, authoring prompts for the coding agent, and reviewing test outputs and bug reports.
+- **Google Antigravity** acted as the AI coding agent that wrote and edited the codebase stage by stage (foundation, AI extraction, human review and FX conversion, analytics and reports, policies and assistant, expense splits).
+- **Gemini API** powers the in-app multimodal receipt extraction and spending assistant function calling.
 
-- **Review Queue (`/review`):** Lists all `needs_review` receipts newest-first with flag counts, severity colors, and duplicate indicators.
-- **Review screen (`/receipts/[id]/review`):** Displays the original image (with zoom/pan) or PDF beside editable receipt fields and line items. `raw_extraction` stays untouched as the AI baseline while user changes are tracked in `user_edited_fields` with `"Edited"` badges.
-- **Confirmation & confirmed-only totals:** Confirming requires merchant, date, total, original currency, successful FX conversion, and explicit acknowledgement of warning/error flags. Dashboard **Total Spend** sums `converted_amount` strictly across `confirmed` receipts in the target currency, while confirmed receipts remain editable and automatically recalculate on save.
+Workflow per stage: plan the slice and prompt, build with Antigravity, run and test locally in the browser and test suite, report bugs, fix them, and commit. Real issues caught through testing and fixed include updating line-item validation (`96a8fa1`) so receipts whose line items sum to the pre-tax subtotal are not falsely flagged when tax is listed separately, adding `007_schema_sync.sql` when live Supabase testing revealed missing split columns in the schema cache, and removing `BigInt` values from split API/Server Component boundaries after hitting `"Do not know how to serialize a BigInt"`.
 
-## Analytics
-
-- **Confirmed-only, receipt-date basis:** All Dashboard and Analytics totals count ONLY `confirmed` receipts with a valid `converted_amount` in the user's current target currency, dated strictly by plain `receipt_date` (never `created_at` upload time and never shifted across timezones).
-- **Shared aggregation (`lib/analytics`):** Dashboard, Analytics (`/analytics`), and Reports (`/reports`) use the same tested BigInt decimal-safe aggregation functions (`getSpendingSummary`, `spendingOverTime`, `spendingByCategory`, `spendingByMerchant`, `spendingByOriginalCurrency`), so totals always match across every view and export.
-- **Explicit exclusions:** Unconfirmed receipts and confirmed receipts missing FX conversion are never silently dropped — FINCOVE displays exact excluded counts (`N receipts excluded (M awaiting review, K conversion failed)`) with links to `/review`.
-- **Global range & drill-down:** The top-bar date picker (`All time` default, `Last 7 days`, `Last 30 days`, `This month`, `Last month`, `This year`, and `Custom range`) automatically selects daily, weekly (ISO Mon–Sun), or monthly buckets and links category/merchant charts directly to filtered `/receipts` views.
-
-## Reports
-
-- **Live export preview (`/reports`):** Filters confirmed, converted receipts by date range and optional category, previews totals and summaries, and surfaces excluded receipts with direct review links.
-- **CSV exports (`/api/reports/csv`):** Generates both a detailed per-receipt CSV (`receipt_id`, `merchant`, `receipt_date`, `category`, `original_amount`, `original_currency`, `tax_amount`, `converted_amount`, `target_currency`, `exchange_rate`, `rate_date`, `status`, `flags`, `file_name`) and a summary CSV. Outputs include a UTF-8 BOM for Excel and prefix leading `=`, `+`, `-`, `@` characters with `'` to prevent CSV formula injection.
-- **PDF reports (`/api/reports/pdf`):** Uses `pdf-lib` + `@pdf-lib/fontkit` (Vercel serverless-safe, no headless browser) with bundled Noto Sans Unicode subsets supporting `₹` and non-Latin merchant names, repeated table headers across pages, and a max limit of 2,000 receipts per PDF export. Exchange rates: Frankfurter (frankfurter.dev).
-
-## Expense Policies
-
-- **Policy types (`/policies`):** Supports `total_limit` (cap across all categories), `meal_limit` (cap on `Meals`), `category_limit` (cap on a chosen category), and `restricted_category` (flags any receipt in a blocked category). Only active policies are evaluated against non-failed receipts.
-- **Exact semantics:** Equal-to-limit receipts are allowed; only amounts strictly greater than `limit_amount` trigger a violation warning (`evaluated_amount > limit_amount`). Violations are recomputed on read from live receipt and policy data rather than stored as stale copies.
-- **Currency handling:** Amounts are compared in the policy's currency. When the policy currency matches the receipt's `target_currency`, FINCOVE uses `converted_amount`; otherwise it converts the original receipt amount to the policy currency via `lib/fx` (using the `exchange_rates` cache, deduplicated by `(from, to, date)`). If a rate is unavailable or currency/date is missing, the check is marked `"Could not evaluate"` rather than pass or fail.
-- **Integrations:** Violations appear live on the Review screen, as badges on Review Queue and Receipts, in the Dashboard **Policy Alerts** card and Attention panel, in the CSV `policy_violations` column (`;`-separated), and in a dedicated **Policy Violations** PDF section when present.
-
-## AI Spending Assistant
-
-- **Tool-based grounding (`/assistant`):** `POST /api/assistant` uses `@google/genai` function calling (`GEMINI_MODEL`) with up to 3 read-only tool rounds per question (`get_spending_summary`, `spending_by_category`, `spending_by_merchant`, `spending_over_time`, `list_receipts`, `get_policy_violations`, `compare_periods`).
-- **Server-computed numbers:** Every spending total, count, percentage, and policy violation is computed strictly on the server via `lib/analytics` and `lib/policies` over confirmed, converted receipts in the user's target currency (reporting awaiting-review and failed-conversion exclusions explicitly).
-- **Placeholder numbers guard:** The model writes answers using `{{placeholder}}` tokens substituted by the server. Any leftover placeholder or ungrounded numeric figure triggers a single regeneration and, if still invalid, falls back to a deterministic server-built summary.
-- **Receipt citations & limits:** Every answer states the interpreted date range and basis and links directly to underlying receipts (plus `/receipts` with matching filters). Requests are rate-limited (15/min/user), time-bounded (40s), treat receipt text strictly as untrusted data against prompt injection, and keep recent chat turns in client state only.
-
-## Expense Splitting
-
-- **Members (`/splits`):** Auto-creates a self member (`Me` / user's display name) on first use; supports adding, renaming, and deleting members (deletion is blocked when a member is referenced as a payer or participant on any existing split).
-- **Equal & custom splits:** Only `confirmed` receipts with a valid positive `converted_amount` can be split. Equal splits divide `converted_amount` in the target currency; custom splits accept participant amounts in the receipt's original currency (validated to sum exactly to the receipt total) and derive proportional shares in the target currency without overwriting original amounts.
-- **Largest-remainder rounding (`lib/splits`):** All share, balance, and settlement math runs in exact BigInt minor units (`allocateLargestRemainder`), distributing indivisible remainders deterministically so per-member shares always sum to the exact receipt amount and net balances always sum to `0.00`.
-- **Balances & settle-up:** `computeBalances` credits each payer and debits each participant across active splits; `settleUp` greedily pairs the largest creditor and debtor into minimal `"A pays B amount"` transfers.
-- **Needs-attention behavior:** If a split receipt is edited or re-converted, equal splits recompute automatically; custom splits recompute proportionally if the original total still matches, or are flagged `needs_attention` (excluded from balances and surfaced on `/splits` and the receipt's review screen) without silently modifying entered shares.
-
-## Sample Receipts
-
-- **Synthetic / owner-supplied files (`public/samples/`):** Discovers up to 6 JPG/JPEG/PNG/PDF files sorted by filename, deriving clean UI labels. When `public/samples/` is empty or missing, the `"Try with sample receipts"` prompt is hidden automatically. Configured with `outputFileTracingIncludes` (and origin URL fallback) in `next.config.ts` so serverless production builds can read bundled samples.
-- **Real pipeline execution (`POST /api/demo/load`):** Sample receipts upload to private Storage, insert with `is_demo = true`, and run through the exact Gemini extraction, deterministic validation, duplicate detection, and Frankfurter conversion pipeline (max 2 concurrent scans, no pre-filled fake values).
-- **Once per account & clear labelling:** Allowed once per account while demo receipts exist; all demo records carry a `"Demo"` badge across Receipts, Review Queue, Review screen, and AI Assistant sources, plus `"Includes N demo receipts"` notes on Dashboard and Analytics.
-- **Data management (`/settings`):** `"Remove demo data"` deletes all `is_demo` receipts, line items, split references, and Storage files (allowing samples to be re-tried later). `"Delete all my receipts"` requires typing `DELETE` and clears all receipts and stored files while keeping members, policies, and settings intact.
+The developer reviewed and tested the generated code throughout the hackathon window (11 Dec 2026 9 PM IST to 13 Dec 2026 9 PM IST). The repository was pushed to GitHub after the main build, as agreed with the organizers; the commit history is unmodified.
 
 ## Tech Stack
 
-- **Framework:** Next.js 16 (App Router), React 19, TypeScript (strict)
-- **Styling:** Tailwind CSS v4 with CSS design tokens
-- **Backend & Storage:** Supabase (`@supabase/supabase-js`, `@supabase/ssr`) — PostgreSQL with Row Level Security, Auth, and private Storage
-- **AI Extraction & FX:** Google Gemini API (`@google/genai`), Frankfurter v2 API (`frankfurter.dev`)
-- **Validation, Testing & Utilities:** Zod, Vitest, date-fns, Recharts, Lucide React, pdf-lib (`@pdf-lib/fontkit`, bundled Noto Sans)
+| Layer | Technology & `package.json` Version |
+| :--- | :--- |
+| Framework & Language | Next.js `16.5.1` (App Router), React `19.3.1`, TypeScript `^5` |
+| Styling & Icons | Tailwind CSS `4.3.3` (`@tailwindcss/turbopack`), Lucide React `^1.90.0` |
+| Database, Auth & Storage | Supabase (`@supabase/supabase-js` `^2.120.0`, `@supabase/ssr` `^0.12.7`) |
+| AI & Exchange Rates | Google GenAI SDK (`@google/genai` `^3.9.0`), Frankfurter v2 (`frankfurter.dev`) |
+| Charts, PDF & Dates | Recharts `^3.11.3`, `pdf-lib` `^1.17.1`, `@pdf-lib/fontkit` `^1.1.1`, `@fontsource/noto-sans` `^5.3.1`, `date-fns` `^4.4.0` |
+| Validation, Testing & Lint | Zod `^4.6.7`, Vitest `^5.1.2`, ESLint `^10` (`eslint-config-next` `16.5.1`) |
 
-## Setup & Environment Variables
+## Getting Started
 
-1. **Install dependencies**
-
+1. **Prerequisites:** Node.js (LTS), `npm`, a Supabase project, and a Google Gemini API key.
+2. **Install dependencies:**
    ```bash
    npm install
    ```
-
-2. **Configure environment variables**
-
-   Copy `.env.example` to `.env.local` and fill in your credentials:
-
-   - `NEXT_PUBLIC_SUPABASE_URL` — Your Supabase project URL
-   - `NEXT_PUBLIC_SUPABASE_ANON_KEY` — Your Supabase project anon/publishable key
-   - `GEMINI_API_KEY` — Server-side Google Gemini API key (never expose to client)
-   - `GEMINI_MODEL` — Gemini model ID (default: `gemini-2.5-flash`)
-
-3. **Run database migrations**
-
-   Open the SQL Editor in your Supabase Dashboard and execute in order:
-   1. `supabase/migrations/001_init.sql`
+3. **Configure environment variables:** Copy `.env.example` to `.env.local` and fill in your values:
+   - `NEXT_PUBLIC_SUPABASE_URL` — Supabase project API URL.
+   - `NEXT_PUBLIC_SUPABASE_ANON_KEY` — Supabase publishable/anon key for browser and SSR auth.
+   - `GEMINI_API_KEY` — Server-side Gemini API key (never exposed to the client).
+   - `GEMINI_MODEL` — Gemini model ID used by extraction and assistant (default: `gemini-3.5-flash-lite`).
+4. **Apply database migrations:** In your Supabase Dashboard **SQL Editor**, run every file in `supabase/migrations/` in exact order:
+   1. `supabase/migrations/001_init.sql` (also creates the private `receipts` Storage bucket and `{user_id}/...` folder policies)
    2. `supabase/migrations/002_extraction.sql`
    3. `supabase/migrations/003_conversion.sql`
    4. `supabase/migrations/005_splits.sql`
-
-4. **Run tests & development server**
-
+   5. `supabase/migrations/007_schema_sync.sql`
+   Then execute:
+   ```sql
+   NOTIFY pgrst, 'reload schema';
+   ```
+5. **Storage & Auth settings:** Verify the private `receipts` bucket exists under **Storage** (create it manually as private with a 10 MB limit if SQL bucket insertion was skipped). Under **Authentication > Providers > Email**, disable email confirmation for local testing.
+6. **Run the app:**
    ```bash
-   npm test
    npm run dev
    ```
+   Open `http://localhost:3000`, sign up, and upload any JPG, PNG or PDF receipt to get started.
 
-   Open [http://localhost:3000](http://localhost:3000).
+## Testing
 
-## AI Tools Used
+Run the automated Vitest suite (`vitest run`), ESLint, and Next.js build checks:
 
-- **Google Antigravity** — coding assistance
-- **Claude** — planning and prompt design
+```bash
+npm test
+npm run lint
+npm run build
+```
+
+| Hackathon Scenario | Coverage | Notes |
+| :--- | :--- | :--- |
+| 1. AI receipt extraction (multilingual / blurry receipts) | manual | Requires live `GEMINI_API_KEY`; Zod schema & error handling in `lib/ai`. |
+| 2. Deterministic validation & line-item subtotal/tax checks | automated | `lib/validation/__tests__/receipt-validation.test.ts` (11 tests). |
+| 3. Duplicate receipt detection (SHA-256 & normalized content) | automated | Covered in `lib/validation/__tests__/receipt-validation.test.ts`. |
+| 4. Historical FX conversion & weekend rate fallback | automated | `lib/fx/__tests__/fx.test.ts` (7 tests, mocked fetch). |
+| 5. Review Queue, human edits & confirmation flow | manual | End-to-end UI + Supabase persistence on `/review` and `/receipts/[id]/review`. |
+| 6. Shared analytics & confirmed-only receipt-date totals | automated | `lib/analytics/__tests__/analytics.test.ts` (6 tests). |
+| 7. Expense policies & cross-currency evaluation | automated | `lib/policies/__tests__/policies.test.ts` (6 tests). |
+| 8. Grounded AI assistant tools & placeholder number guard | automated | `lib/assistant/__tests__/assistant.test.ts` (3 tests); live Gemini turn is manual. |
+| 9. Expense splits, JSON round-trip & CSV/PDF reports | automated | `lib/splits/__tests__/splits.test.ts` (7 tests) & `lib/reports/__tests__/reports.test.ts` (3 tests); live `/splits` browser flow pending final sign-in check. |
+
+## Security and Privacy
+
+- Secret keys (`GEMINI_API_KEY`) stay strictly on the server and are never imported into client bundles.
+- PostgreSQL Row Level Security (`auth.uid() = user_id` plus composite ownership checks on child tables) is enabled on all user tables.
+- Uploaded receipts live in a private Supabase Storage bucket restricted to `{user_id}/...` paths with short-lived signed URLs.
+- No secrets, credentials, or `.env.local` values are committed to the repository.
+
+## Known Limitations
+
+- **No email or chat ingestion:** Receipts must be uploaded through the web app (no forwarding inbox or messaging bot).
+- **Frankfurter coverage:** Historical conversion supports only currencies published by the European Central Bank via Frankfurter and rejects future receipt dates.
+- **Handwriting & scan quality:** Handwritten or heavily cropped receipts can still produce missing fields (`null`) that require manual entry during review.
+- **Gemini rate limits:** Free-tier Gemini API quotas can return `429` errors under bursts; failed scans stay retryable after waiting a minute.
+- **Build & verification gaps:** `next build` downloads `Inter` and `Geist_Mono` via `next/font/google` and fails when `fonts.googleapis.com` is unreachable; live authenticated browser walkthrough of `/splits` after the `BigInt` serialization fix is pending manual sign-in verification.
+
+## Credits
+
+- Exchange rates: Frankfurter (`https://frankfurter.dev`)
+- Built for Edvinci AI Hackathon 2026 (PS 02: AI Expense Report Agent)

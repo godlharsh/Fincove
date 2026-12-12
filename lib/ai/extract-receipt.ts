@@ -6,7 +6,7 @@ import {
 } from '@/lib/validation';
 import { ACCEPTED_MIME_TYPES, MAX_FILE_SIZE_BYTES } from '@/lib/constants';
 
-const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash';
+const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
 const REQUEST_TIMEOUT_MS = 45_000;
 const MAX_TRANSIENT_RETRIES = 2;
 const MAX_INVALID_JSON_RETRIES = 1;
