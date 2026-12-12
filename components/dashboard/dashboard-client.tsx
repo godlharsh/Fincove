@@ -31,10 +31,12 @@ import {
 import { buildDashboardMetrics } from '@/lib/dashboard';
 import { getDateRangeLabel } from '@/lib/analytics';
 import { formatCurrency, formatShortDate, getGreeting } from '@/lib/format';
-import type { Receipt } from '@/types/database';
+import type { Policy, Receipt } from '@/types/database';
+import type { WorkspacePolicyEvaluation } from '@/lib/policies';
 
 export interface DashboardClientProps {
   initialReceipts: Receipt[];
+  initialPolicyEvaluation: WorkspacePolicyEvaluation;
   initialError?: string | null;
 }
 
@@ -42,11 +44,14 @@ const emptySubscribe = () => () => {};
 
 export function DashboardClient({
   initialReceipts,
+  initialPolicyEvaluation,
   initialError = null,
 }: DashboardClientProps) {
   const { displayName, currency, dateRangeFilter } = useWorkspace();
 
   const [receipts, setReceipts] = React.useState<Receipt[]>(initialReceipts);
+  const [policyEvaluation, setPolicyEvaluation] =
+    React.useState<WorkspacePolicyEvaluation>(initialPolicyEvaluation);
   const [isLoading, setIsLoading] = React.useState(false);
   const [error, setError] = React.useState<string | null>(initialError);
   const greeting = React.useSyncExternalStore(
@@ -59,18 +64,21 @@ export function DashboardClient({
     setIsLoading(true);
     setError(null);
     try {
-      const response = await fetch('/api/receipts', {
+      const response = await fetch('/api/policies', {
         cache: 'no-store',
       });
       const payload = (await response.json().catch(() => null)) as {
+        policies?: Policy[];
         receipts?: Receipt[];
+        evaluation?: WorkspacePolicyEvaluation;
         error?: string;
       } | null;
 
-      if (!response.ok) {
+      if (!response.ok || !payload?.evaluation) {
         throw new Error(payload?.error || 'Failed to load dashboard data.');
       }
-      setReceipts(payload?.receipts ?? []);
+      setReceipts(payload.receipts ?? []);
+      setPolicyEvaluation(payload.evaluation);
     } catch (err) {
       setError(
         err instanceof Error ? err.message : 'Unable to load dashboard receipts.'
@@ -154,8 +162,21 @@ export function DashboardClient({
     },
   ];
 
+  const policyAlertsCount = React.useMemo(() => {
+    const eligibleIds = new Set(
+      receipts
+        .filter((r) => r.status === 'confirmed' || r.status === 'needs_review')
+        .map((r) => r.id)
+    );
+    return policyEvaluation.violatingReceiptIds.filter((id) =>
+      eligibleIds.has(id)
+    ).length;
+  }, [receipts, policyEvaluation.violatingReceiptIds]);
+
   const attentionCount =
-    metrics.needsReviewCount + metrics.possibleDuplicatesCount;
+    metrics.needsReviewCount +
+    metrics.possibleDuplicatesCount +
+    policyAlertsCount;
 
   const spendSublabel = React.useMemo(() => {
     const base = `${metrics.confirmedCount} confirmed`;
@@ -250,9 +271,34 @@ export function DashboardClient({
 
             <StatCard
               label="Policy Alerts"
-              value={metrics.policyAlertsCount}
+              value={policyAlertsCount}
               icon={<ShieldAlert className="h-4 w-4" />}
-              sublabel="Not set up yet"
+              sublabel={
+                policyEvaluation.totalPolicies === 0 ? (
+                  <Link
+                    href="/policies"
+                    className="font-medium text-[var(--color-accent)] hover:underline"
+                  >
+                    Not set up · Configure policies →
+                  </Link>
+                ) : policyAlertsCount > 0 ? (
+                  <Link
+                    href="/policies"
+                    className="font-medium text-[var(--color-warning)] hover:underline"
+                  >
+                    {policyEvaluation.activePolicies} active rule
+                    {policyEvaluation.activePolicies === 1 ? '' : 's'} · View violations →
+                  </Link>
+                ) : (
+                  <Link
+                    href="/policies"
+                    className="hover:underline text-[var(--color-text-muted)]"
+                  >
+                    {policyEvaluation.activePolicies} active rule
+                    {policyEvaluation.activePolicies === 1 ? '' : 's'} · All clear
+                  </Link>
+                )
+              }
             />
           </div>
 
@@ -368,6 +414,28 @@ export function DashboardClient({
                         </div>
                         <Badge variant="warning" className="tabular-nums shrink-0">
                           {metrics.needsReviewCount}
+                        </Badge>
+                      </Link>
+                    )}
+
+                    {policyAlertsCount > 0 && (
+                      <Link
+                        href="/policies"
+                        className="flex items-center justify-between gap-3 rounded-[8px] border border-[#FDE68A] bg-[#FFFBEB]/60 px-3.5 py-3 hover:bg-[#FFFBEB] transition-colors duration-150"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <ShieldAlert className="h-4 w-4 shrink-0 text-[var(--color-warning)]" />
+                          <div className="min-w-0">
+                            <p className="text-xs font-semibold text-[var(--color-text-primary)]">
+                              Policy violations
+                            </p>
+                            <p className="text-[11px] text-[var(--color-text-muted)]">
+                              Receipts exceeding active policy rules
+                            </p>
+                          </div>
+                        </div>
+                        <Badge variant="warning" className="tabular-nums shrink-0">
+                          {policyAlertsCount}
                         </Badge>
                       </Link>
                     )}

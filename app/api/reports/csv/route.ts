@@ -20,11 +20,8 @@ export async function GET(request: Request) {
 
     const url = new URL(request.url);
     const kind = url.searchParams.get('type') === 'summary' ? 'summary' : 'detailed';
-    const { receipts, filters, error } = await loadReportContext(
-      supabase,
-      user.id,
-      url
-    );
+    const { receipts, filters, policyByReceiptId, error } =
+      await loadReportContext(supabase, user.id, url);
 
     if (error) {
       return NextResponse.json({ error }, { status: 500 });
@@ -33,7 +30,7 @@ export async function GET(request: Request) {
     const result =
       kind === 'summary'
         ? generateSummaryCsv(receipts, filters)
-        : generateDetailedReceiptsCsv(receipts, filters);
+        : generateDetailedReceiptsCsv(receipts, filters, policyByReceiptId);
 
     if (result.rowCount === 0) {
       return NextResponse.json(

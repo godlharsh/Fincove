@@ -10,10 +10,11 @@ import {
   CopyCheck,
   ArrowRight,
   UploadCloud,
+  ShieldAlert,
 } from 'lucide-react';
 import { PageHeader } from '@/components/ui/page-header';
 import { Card } from '@/components/ui/card';
-import { Badge, type BadgeVariant } from '@/components/ui/badge';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { EmptyState } from '@/components/ui/empty-state';
 import { ErrorState } from '@/components/ui/error-state';
@@ -21,9 +22,11 @@ import { DataTable, type DataTableColumn } from '@/components/ui/data-table';
 import { formatCurrency, formatShortDate } from '@/lib/format';
 import type { ValidationFlag } from '@/types/database';
 import type { ReceiptWithUrl } from '@/types';
+import type { ReceiptPolicySummary, WorkspacePolicyEvaluation } from '@/lib/policies';
 
 export interface ReviewQueueClientProps {
   initialReceipts: ReceiptWithUrl[];
+  initialPolicyByReceiptId?: Record<string, ReceiptPolicySummary>;
   initialError?: string | null;
 }
 
@@ -36,26 +39,42 @@ function getFlagSummary(flags: ValidationFlag[] | null) {
 
 export function ReviewQueueClient({
   initialReceipts,
+  initialPolicyByReceiptId = {},
   initialError = null,
 }: ReviewQueueClientProps) {
   const router = useRouter();
   const [receipts, setReceipts] = React.useState<ReceiptWithUrl[]>(initialReceipts);
+  const [policyByReceiptId, setPolicyByReceiptId] = React.useState<
+    Record<string, ReceiptPolicySummary>
+  >(initialPolicyByReceiptId);
   const [error, setError] = React.useState<string | null>(initialError);
 
   const reloadQueue = React.useCallback(async () => {
     setError(null);
     try {
-      const response = await fetch('/api/receipts', { cache: 'no-store' });
-      const payload = (await response.json().catch(() => null)) as {
+      const [receiptsRes, policiesRes] = await Promise.all([
+        fetch('/api/receipts', { cache: 'no-store' }),
+        fetch('/api/policies', { cache: 'no-store' }),
+      ]);
+      const receiptsPayload = (await receiptsRes.json().catch(() => null)) as {
         receipts?: ReceiptWithUrl[];
         error?: string;
       } | null;
-      if (!response.ok) {
-        throw new Error(payload?.error || 'Failed to load review queue.');
+      const policiesPayload = (await policiesRes.json().catch(() => null)) as {
+        evaluation?: WorkspacePolicyEvaluation;
+      } | null;
+
+      if (!receiptsRes.ok) {
+        throw new Error(receiptsPayload?.error || 'Failed to load review queue.');
       }
       setReceipts(
-        (payload?.receipts ?? []).filter((r) => r.status === 'needs_review')
+        (receiptsPayload?.receipts ?? []).filter(
+          (r) => r.status === 'needs_review'
+        )
       );
+      if (policiesRes.ok && policiesPayload?.evaluation?.byReceiptId) {
+        setPolicyByReceiptId(policiesPayload.evaluation.byReceiptId);
+      }
     } catch (err) {
       setError(
         err instanceof Error ? err.message : 'Unable to refresh review queue.'
@@ -127,29 +146,49 @@ export function ReviewQueueClient({
       header: 'Flags',
       render: (row) => {
         const summary = getFlagSummary(row.validation_flags);
-        if (summary.total === 0) {
-          return (
+        const policySummary = policyByReceiptId[row.id];
+        const policyCount = policySummary?.violations.length ?? 0;
+        const unevalCount = policySummary?.unevaluated.length ?? 0;
+
+        const flagBadge =
+          summary.total === 0 ? (
             <Badge variant="success">
               <CheckCircle2 className="h-3 w-3" />
               0 flags
             </Badge>
+          ) : (
+            <Badge
+              variant={
+                summary.errors > 0
+                  ? 'danger'
+                  : summary.warnings > 0
+                    ? 'warning'
+                    : 'neutral'
+              }
+              className="tabular-nums"
+            >
+              {summary.errors > 0 ? (
+                <AlertCircle className="h-3 w-3" />
+              ) : (
+                <AlertTriangle className="h-3 w-3" />
+              )}
+              {summary.total} flag{summary.total > 1 ? 's' : ''}
+            </Badge>
           );
-        }
-        const variant: BadgeVariant =
-          summary.errors > 0
-            ? 'danger'
-            : summary.warnings > 0
-              ? 'warning'
-              : 'neutral';
+
         return (
-          <Badge variant={variant} className="tabular-nums">
-            {summary.errors > 0 ? (
-              <AlertCircle className="h-3 w-3" />
-            ) : (
-              <AlertTriangle className="h-3 w-3" />
+          <div className="flex flex-wrap items-center gap-1.5">
+            {flagBadge}
+            {policyCount > 0 && (
+              <Badge variant="warning" className="tabular-nums">
+                <ShieldAlert className="h-3 w-3" />
+                {policyCount} policy
+              </Badge>
             )}
-            {summary.total} flag{summary.total > 1 ? 's' : ''}
-          </Badge>
+            {policyCount === 0 && unevalCount > 0 && (
+              <Badge variant="neutral">Policy FX pending</Badge>
+            )}
+          </div>
         );
       },
     },

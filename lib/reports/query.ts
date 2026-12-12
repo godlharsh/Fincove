@@ -2,6 +2,12 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Receipt } from '@/types/database';
 import type { AnalyticsFilters, DateRangeKey } from '@/types';
 import { dateRangeSchema, isoDateSchema } from '@/lib/validation';
+import {
+  evaluateUserPolicies,
+  loadUserPolicies,
+  type PolicyViolation,
+  type ReceiptPolicySummary,
+} from '@/lib/policies';
 
 export async function loadReportContext(
   supabase: SupabaseClient,
@@ -10,6 +16,8 @@ export async function loadReportContext(
 ): Promise<{
   receipts: Receipt[];
   filters: AnalyticsFilters;
+  policyByReceiptId: Record<string, ReceiptPolicySummary>;
+  policyViolations: PolicyViolation[];
   error: string | null;
 }> {
   const rawRange = url.searchParams.get('range');
@@ -22,7 +30,7 @@ export async function loadReportContext(
   const parsedTo = isoDateSchema.safeParse(rawTo);
   const category = url.searchParams.get('category')?.trim() || null;
 
-  const [settingsResult, receiptsResult] = await Promise.all([
+  const [settingsResult, receiptsResult, policiesResult] = await Promise.all([
     supabase
       .from('user_settings')
       .select('default_currency')
@@ -33,13 +41,19 @@ export async function loadReportContext(
       .select('*')
       .eq('user_id', userId)
       .order('receipt_date', { ascending: false, nullsFirst: false }),
+    loadUserPolicies(supabase, userId),
   ]);
 
-  if (receiptsResult.error) {
+  if (receiptsResult.error || policiesResult.error) {
     return {
       receipts: [],
       filters: { dateRange: { key: rangeKey }, targetCurrency: 'INR', category },
-      error: receiptsResult.error.message,
+      policyByReceiptId: {},
+      policyViolations: [],
+      error:
+        receiptsResult.error?.message ||
+        policiesResult.error ||
+        'Failed to load report data.',
     };
   }
 
@@ -59,9 +73,18 @@ export async function loadReportContext(
     category,
   };
 
+  const receipts = (receiptsResult.data ?? []) as Receipt[];
+  const policyEval = await evaluateUserPolicies(
+    supabase,
+    receipts,
+    policiesResult.policies
+  );
+
   return {
-    receipts: (receiptsResult.data ?? []) as Receipt[],
+    receipts,
     filters,
+    policyByReceiptId: policyEval.byReceiptId,
+    policyViolations: policyEval.violations,
     error: null,
   };
 }

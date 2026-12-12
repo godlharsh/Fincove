@@ -24,7 +24,7 @@ Individuals and small teams often lose track of receipts scattered across emails
 upload → validation → AI extraction → review → conversion → storage → analytics/reports
 ```
 
-Phase 4A completes **shared analytics → charts → CSV/PDF reports** while keeping AI assistant, policies, and splits for upcoming phases.
+Phase 4B-1 adds **expense policies** (`total_limit`, `meal_limit`, `category_limit`, `restricted_category`) evaluated deterministically across Dashboard, Review, Receipts, CSV, and PDF exports while keeping AI assistant and splits for upcoming phases.
 
 ## AI Extraction
 
@@ -60,6 +60,13 @@ Phase 4A completes **shared analytics → charts → CSV/PDF reports** while kee
 - **Live export preview (`/reports`):** Filters confirmed, converted receipts by date range and optional category, previews totals and summaries, and surfaces excluded receipts with direct review links.
 - **CSV exports (`/api/reports/csv`):** Generates both a detailed per-receipt CSV (`receipt_id`, `merchant`, `receipt_date`, `category`, `original_amount`, `original_currency`, `tax_amount`, `converted_amount`, `target_currency`, `exchange_rate`, `rate_date`, `status`, `flags`, `file_name`) and a summary CSV. Outputs include a UTF-8 BOM for Excel and prefix leading `=`, `+`, `-`, `@` characters with `'` to prevent CSV formula injection.
 - **PDF reports (`/api/reports/pdf`):** Uses `pdf-lib` + `@pdf-lib/fontkit` (Vercel serverless-safe, no headless browser) with bundled Noto Sans Unicode subsets supporting `₹` and non-Latin merchant names, repeated table headers across pages, and a max limit of 2,000 receipts per PDF export. Exchange rates: Frankfurter (frankfurter.dev).
+
+## Expense Policies
+
+- **Policy types (`/policies`):** Supports `total_limit` (cap across all categories), `meal_limit` (cap on `Meals`), `category_limit` (cap on a chosen category), and `restricted_category` (flags any receipt in a blocked category). Only active policies are evaluated against non-failed receipts.
+- **Exact semantics:** Equal-to-limit receipts are allowed; only amounts strictly greater than `limit_amount` trigger a violation warning (`evaluated_amount > limit_amount`). Violations are recomputed on read from live receipt and policy data rather than stored as stale copies.
+- **Currency handling:** Amounts are compared in the policy's currency. When the policy currency matches the receipt's `target_currency`, FINCOVE uses `converted_amount`; otherwise it converts the original receipt amount to the policy currency via `lib/fx` (using the `exchange_rates` cache, deduplicated by `(from, to, date)`). If a rate is unavailable or currency/date is missing, the check is marked `"Could not evaluate"` rather than pass or fail.
+- **Integrations:** Violations appear live on the Review screen, as badges on Review Queue and Receipts, in the Dashboard **Policy Alerts** card and Attention panel, in the CSV `policy_violations` column (`;`-separated), and in a dedicated **Policy Violations** PDF section when present.
 
 ## Tech Stack
 

@@ -19,6 +19,7 @@ import {
   Info,
   CheckCircle2,
   ClipboardEdit,
+  ShieldAlert,
   X,
 } from 'lucide-react';
 import { PageHeader } from '@/components/ui/page-header';
@@ -45,10 +46,12 @@ import type {
   ValidationFlag,
 } from '@/types/database';
 import type { ReceiptWithUrl } from '@/types';
+import type { ReceiptPolicySummary, WorkspacePolicyEvaluation } from '@/lib/policies';
 import { cn } from '@/lib/cn';
 
 export interface ReceiptsClientProps {
   initialReceipts: ReceiptWithUrl[];
+  initialPolicyByReceiptId?: Record<string, ReceiptPolicySummary>;
   initialError?: string | null;
 }
 
@@ -77,6 +80,7 @@ function getFlagSummary(flags: ValidationFlag[] | null) {
 
 export function ReceiptsClient({
   initialReceipts,
+  initialPolicyByReceiptId = {},
   initialError = null,
 }: ReceiptsClientProps) {
   const router = useRouter();
@@ -90,6 +94,9 @@ export function ReceiptsClient({
 
   const [receipts, setReceipts] =
     React.useState<ReceiptWithUrl[]>(initialReceipts);
+  const [policyByReceiptId, setPolicyByReceiptId] = React.useState<
+    Record<string, ReceiptPolicySummary>
+  >(initialPolicyByReceiptId);
 
   const updateFilterParam = React.useCallback(
     (key: 'category' | 'merchant' | 'currency' | 'status', value: string) => {
@@ -162,10 +169,16 @@ export function ReceiptsClient({
     if (!silent) setIsLoading(true);
     setError(null);
     try {
-      const response = await fetch('/api/receipts', { cache: 'no-store' });
+      const [response, policiesRes] = await Promise.all([
+        fetch('/api/receipts', { cache: 'no-store' }),
+        fetch('/api/policies', { cache: 'no-store' }),
+      ]);
       const payload = (await response.json().catch(() => null)) as {
         receipts?: ReceiptWithUrl[];
         error?: string;
+      } | null;
+      const policiesPayload = (await policiesRes.json().catch(() => null)) as {
+        evaluation?: WorkspacePolicyEvaluation;
       } | null;
 
       if (!response.ok) {
@@ -173,6 +186,9 @@ export function ReceiptsClient({
       }
 
       setReceipts(payload?.receipts ?? []);
+      if (policiesRes.ok && policiesPayload?.evaluation?.byReceiptId) {
+        setPolicyByReceiptId(policiesPayload.evaluation.byReceiptId);
+      }
     } catch (err) {
       setError(
         err instanceof Error ? err.message : 'Unable to fetch receipts.'
@@ -407,6 +423,9 @@ export function ReceiptsClient({
       header: 'Flags',
       render: (row) => {
         const summary = getFlagSummary(row.validation_flags);
+        const policySummary = policyByReceiptId[row.id];
+        const policyCount = policySummary?.violations.length ?? 0;
+
         if (row.status === 'uploaded' || row.status === 'processing') {
           return <span className="text-xs text-[var(--color-text-muted)]">—</span>;
         }
@@ -418,25 +437,43 @@ export function ReceiptsClient({
             </Badge>
           );
         }
-        if (summary.total === 0) {
-          return (
+
+        const flagBadge =
+          summary.total === 0 ? (
             <Badge variant="success">
               <CheckCircle2 className="h-3 w-3" />
               0 flags
             </Badge>
+          ) : (
+            <Badge
+              variant={
+                summary.errors > 0
+                  ? 'danger'
+                  : summary.warnings > 0
+                    ? 'warning'
+                    : 'neutral'
+              }
+              className="tabular-nums"
+            >
+              {summary.errors > 0 ? (
+                <AlertCircle className="h-3 w-3" />
+              ) : (
+                <AlertTriangle className="h-3 w-3" />
+              )}
+              {summary.total} flag{summary.total > 1 ? 's' : ''}
+            </Badge>
           );
-        }
-        const badgeVariant: BadgeVariant =
-          summary.errors > 0 ? 'danger' : summary.warnings > 0 ? 'warning' : 'neutral';
+
         return (
-          <Badge variant={badgeVariant} className="tabular-nums">
-            {summary.errors > 0 ? (
-              <AlertCircle className="h-3 w-3" />
-            ) : (
-              <AlertTriangle className="h-3 w-3" />
+          <div className="flex flex-wrap items-center gap-1.5">
+            {flagBadge}
+            {policyCount > 0 && (
+              <Badge variant="warning" className="tabular-nums">
+                <ShieldAlert className="h-3 w-3" />
+                {policyCount} policy
+              </Badge>
             )}
-            {summary.total} flag{summary.total > 1 ? 's' : ''}
-          </Badge>
+          </div>
         );
       },
     },
@@ -838,6 +875,28 @@ export function ReceiptsClient({
                       Open original
                     </Button>
                   )}
+                </div>
+              )}
+
+              {/* Policy violations */}
+              {(policyByReceiptId[viewerReceipt.id]?.violations.length ?? 0) > 0 && (
+                <div className="space-y-1.5 rounded-[8px] border border-[#FDE68A] bg-[#FFFBEB] p-3 text-xs text-[#92400E]">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="flex items-center gap-1.5 font-semibold">
+                      <ShieldAlert className="h-4 w-4 text-[var(--color-warning)]" />
+                      Policy violations
+                    </span>
+                    <Link href="/policies" className="font-semibold underline">
+                      Policies
+                    </Link>
+                  </div>
+                  <ul className="space-y-1">
+                    {policyByReceiptId[viewerReceipt.id].violations.map((v) => (
+                      <li key={v.policy_id}>
+                        <strong>{v.policy_name}:</strong> {v.reason}
+                      </li>
+                    ))}
+                  </ul>
                 </div>
               )}
 

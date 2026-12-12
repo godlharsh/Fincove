@@ -20,6 +20,7 @@ import {
   CopyCheck,
   Save,
   RefreshCw,
+  ShieldAlert,
 } from 'lucide-react';
 import { PageHeader } from '@/components/ui/page-header';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -35,10 +36,15 @@ import {
   RECEIPT_CATEGORIES,
   validateExtractedReceipt,
 } from '@/lib/validation';
+import {
+  evaluatePolicies,
+  type ReceiptPolicySummary,
+} from '@/lib/policies';
 import { formatCurrency, formatFileSize, formatShortDate } from '@/lib/format';
 import type {
   FieldConfidence,
   Json,
+  Policy,
   Receipt,
   ReceiptLineItem,
   ValidationFlag,
@@ -56,6 +62,8 @@ interface EditableLineItem {
 
 export interface ReceiptReviewClientProps {
   initialReceipt: ReceiptWithUrl;
+  initialPolicies: Policy[];
+  initialPolicySummary: ReceiptPolicySummary;
   defaultCurrency: string;
   prevReceiptId: string | null;
   nextReceiptId: string | null;
@@ -96,6 +104,8 @@ function toLineItemRows(items: ReceiptLineItem[] | undefined): EditableLineItem[
 
 export function ReceiptReviewClient({
   initialReceipt,
+  initialPolicies,
+  initialPolicySummary,
   defaultCurrency,
   prevReceiptId,
   nextReceiptId,
@@ -104,6 +114,8 @@ export function ReceiptReviewClient({
   const { toast } = useToast();
 
   const [receipt, setReceipt] = React.useState<ReceiptWithUrl>(initialReceipt);
+  const [policySummary, setPolicySummary] =
+    React.useState<ReceiptPolicySummary>(initialPolicySummary);
   const [merchant, setMerchant] = React.useState(initialReceipt.merchant ?? '');
   const [receiptDate, setReceiptDate] = React.useState(initialReceipt.receipt_date ?? '');
   const [totalAmount, setTotalAmount] = React.useState(
@@ -267,6 +279,89 @@ export function ReceiptReviewClient({
     receipt.validation_flags,
   ]);
 
+  // Live policy evaluation as fields change (instant local match + debounced FX check)
+  React.useEffect(() => {
+    const activePolicies = initialPolicies.filter((p) => p.is_active);
+    if (activePolicies.length === 0) return;
+
+    const numericTotal = toNumericOrNull(totalAmount);
+    const trimmedCurrency = originalCurrency.trim().toUpperCase() || null;
+    const trimmedDate = receiptDate.trim() || null;
+    const trimmedCategory = category.trim() || null;
+
+    const conversionStillValid =
+      numericTotal === receipt.total_amount &&
+      trimmedCurrency === receipt.original_currency &&
+      trimmedDate === receipt.receipt_date;
+
+    const draftReceipt: Receipt = {
+      ...receipt,
+      merchant: merchant.trim() || null,
+      receipt_date: trimmedDate,
+      total_amount: numericTotal,
+      original_currency: trimmedCurrency,
+      category: trimmedCategory,
+      converted_amount: conversionStillValid ? receipt.converted_amount : null,
+      target_currency: conversionStillValid ? receipt.target_currency : null,
+    };
+
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      const localEval = await evaluatePolicies([draftReceipt], activePolicies);
+      const localSummary = localEval.byReceiptId[receipt.id] ?? {
+        receipt_id: receipt.id,
+        violations: [],
+        unevaluated: [],
+      };
+
+      if (localSummary.unevaluated.length === 0) {
+        if (!cancelled) setPolicySummary(localSummary);
+        return;
+      }
+
+      try {
+        const res = await fetch('/api/policies/evaluate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            id: draftReceipt.id,
+            status: draftReceipt.status,
+            merchant: draftReceipt.merchant,
+            receipt_date: draftReceipt.receipt_date,
+            total_amount: draftReceipt.total_amount,
+            original_currency: draftReceipt.original_currency,
+            converted_amount: draftReceipt.converted_amount,
+            target_currency: draftReceipt.target_currency,
+            category: draftReceipt.category,
+          }),
+        });
+        const payload = (await res.json().catch(() => null)) as {
+          summary?: ReceiptPolicySummary;
+        } | null;
+        if (!cancelled) {
+          setPolicySummary(
+            res.ok && payload?.summary ? payload.summary : localSummary
+          );
+        }
+      } catch {
+        if (!cancelled) setPolicySummary(localSummary);
+      }
+    }, 250);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [
+    initialPolicies,
+    receipt,
+    merchant,
+    receiptDate,
+    totalAmount,
+    originalCurrency,
+    category,
+  ]);
+
   const hasErrors = liveFlags.some((f) => f.severity === 'error');
   const hasWarnings = liveFlags.some((f) => f.severity === 'warning');
 
@@ -350,6 +445,7 @@ export function ReceiptReviewClient({
       const payload = (await response.json().catch(() => null)) as {
         receipt?: Receipt;
         line_items?: ReceiptLineItem[];
+        policy_summary?: ReceiptPolicySummary;
         error?: string;
       } | null;
 
@@ -363,6 +459,9 @@ export function ReceiptReviewClient({
         line_items: payload.line_items ?? [],
       };
       setReceipt(nextReceipt);
+      if (payload.policy_summary) {
+        setPolicySummary(payload.policy_summary);
+      }
       setMerchant(nextReceipt.merchant ?? '');
       setReceiptDate(nextReceipt.receipt_date ?? '');
       setTotalAmount(
@@ -1040,6 +1139,55 @@ export function ReceiptReviewClient({
                     </li>
                   ))}
                 </ul>
+              )}
+
+              {/* Policy Violations (evaluated against active expense policies) */}
+              {initialPolicies.some((p) => p.is_active) && (
+                <div className="space-y-2 border-t border-[var(--color-border)] pt-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="flex items-center gap-1.5 text-xs font-semibold text-[var(--color-text-primary)]">
+                      <ShieldAlert className="h-3.5 w-3.5 text-[var(--color-warning)]" />
+                      Expense policy checks
+                    </span>
+                    <Link
+                      href="/policies"
+                      className="text-[11px] font-medium text-[var(--color-accent)] hover:underline"
+                    >
+                      Manage policies
+                    </Link>
+                  </div>
+
+                  {policySummary.violations.length === 0 &&
+                  policySummary.unevaluated.length === 0 ? (
+                    <div className="flex items-center gap-2 rounded-[8px] border border-[#A7F3D0] bg-[#ECFDF5] px-3 py-2 text-xs text-[#065F46]">
+                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[var(--color-success)]" />
+                      <span>Passes all active expense policies.</span>
+                    </div>
+                  ) : (
+                    <ul className="space-y-2">
+                      {policySummary.violations.map((v) => (
+                        <li
+                          key={v.policy_id}
+                          className="flex items-start gap-2 rounded-[8px] border border-[#FDE68A] bg-[#FFFBEB] px-3 py-2 text-xs text-[#92400E]"
+                        >
+                          <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5 text-[var(--color-warning)]" />
+                          <span>
+                            <strong>{v.policy_name}:</strong> {v.reason}
+                          </span>
+                        </li>
+                      ))}
+                      {policySummary.unevaluated.map((u) => (
+                        <li
+                          key={`uneval-${u.policy_id}`}
+                          className="flex items-start gap-2 rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface-muted)]/60 px-3 py-2 text-xs text-[var(--color-text-secondary)]"
+                        >
+                          <Info className="h-3.5 w-3.5 shrink-0 mt-0.5 text-[var(--color-text-muted)]" />
+                          <span>{u.reason}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
               )}
 
               {/* Confirm blocking reasons */}

@@ -215,3 +215,77 @@ export function validateReceiptFile(file: {
 
   return { valid: true, mimeType: resolvedMime };
 }
+
+export const POLICY_TYPES = [
+  'total_limit',
+  'meal_limit',
+  'category_limit',
+  'restricted_category',
+] as const;
+
+export const policyTypeSchema = z.enum(POLICY_TYPES);
+
+export const policyIdSchema = z.object({
+  id: z.string().uuid('Invalid policy ID.'),
+});
+
+export const policyUpsertSchema = z
+  .object({
+    name: z
+      .string()
+      .trim()
+      .min(2, 'Policy name must be at least 2 characters.')
+      .max(80, 'Policy name must be 80 characters or fewer.'),
+    type: policyTypeSchema,
+    category: z.enum(RECEIPT_CATEGORIES).nullable().optional(),
+    limit_amount: z
+      .number()
+      .finite('Limit amount must be a valid number.')
+      .positive('Limit amount must be greater than zero.')
+      .nullable()
+      .optional(),
+    currency: currencySchema.default('INR'),
+    is_active: z.boolean().default(true),
+  })
+  .superRefine((val, ctx) => {
+    if (val.type === 'category_limit' || val.type === 'restricted_category') {
+      if (!val.category) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['category'],
+          message: 'Select a category for this policy type.',
+        });
+      }
+    }
+    if (
+      val.type === 'total_limit' ||
+      val.type === 'meal_limit' ||
+      val.type === 'category_limit'
+    ) {
+      if (val.limit_amount === null || val.limit_amount === undefined) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['limit_amount'],
+          message: 'Enter a positive limit amount.',
+        });
+      }
+    }
+  })
+  .transform((val) => ({
+    name: val.name,
+    type: val.type,
+    category:
+      val.type === 'meal_limit'
+        ? 'Meals'
+        : val.type === 'total_limit'
+          ? null
+          : (val.category ?? null),
+    limit_amount:
+      val.type === 'restricted_category' ? null : (val.limit_amount ?? null),
+    currency: val.currency,
+    is_active: val.is_active,
+  }));
+
+export const policyToggleSchema = z.object({
+  is_active: z.boolean(),
+});

@@ -1,5 +1,6 @@
 import type { Receipt } from '@/types/database';
 import type { AnalyticsFilters } from '@/types';
+import type { ReceiptPolicySummary } from '@/lib/policies';
 import {
   getDateRangeLabel,
   getSpendingSummary,
@@ -48,7 +49,8 @@ export interface CsvExportResult {
 
 export function generateDetailedReceiptsCsv(
   receipts: Receipt[],
-  filters: AnalyticsFilters
+  filters: AnalyticsFilters,
+  policyByReceiptId?: Record<string, ReceiptPolicySummary>
 ): CsvExportResult {
   const partitioned = partitionReceipts(receipts, filters);
   const summary = getSpendingSummary(receipts, filters);
@@ -75,6 +77,7 @@ export function generateDetailedReceiptsCsv(
     'status',
     'flags',
     'file_name',
+    'policy_violations',
   ];
 
   const lines: string[] = [formatCsvRow(headers)];
@@ -85,6 +88,10 @@ export function generateDetailedReceiptsCsv(
           .map((f) => `${f.severity.toUpperCase()}: ${f.message}`)
           .join(' | ')
       : '';
+
+    const policyNames = (policyByReceiptId?.[r.id]?.violations ?? [])
+      .map((v) => v.policy_name)
+      .join('; ');
 
     lines.push(
       formatCsvRow([
@@ -104,6 +111,7 @@ export function generateDetailedReceiptsCsv(
         r.status,
         flagsText,
         r.file_name,
+        policyNames,
       ])
     );
   }

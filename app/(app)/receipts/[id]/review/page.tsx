@@ -2,6 +2,7 @@ import { notFound, redirect } from 'next/navigation';
 import { createClient } from '@/lib/supabase/server';
 import { getAuthenticatedUserContext } from '@/lib/supabase/user-context';
 import { receiptIdSchema } from '@/lib/validation';
+import { evaluateUserPolicies, loadUserPolicies } from '@/lib/policies';
 import { ReceiptReviewClient } from '@/components/review/receipt-review-client';
 import type { Receipt, ReceiptLineItem } from '@/types/database';
 import type { ReceiptWithUrl } from '@/types';
@@ -36,7 +37,7 @@ export default async function ReceiptReviewPage({
     notFound();
   }
 
-  const [signedResult, lineItemsResult, queueResult, dupResult] =
+  const [signedResult, lineItemsResult, queueResult, dupResult, policiesRes] =
     await Promise.all([
       supabase.storage.from('receipts').createSignedUrl(receipt.file_path, 3600),
       supabase
@@ -64,7 +65,19 @@ export default async function ReceiptReviewPage({
               receipt_date: string | null;
             }>()
         : Promise.resolve({ data: null }),
+      loadUserPolicies(supabase, ctx.user.id),
     ]);
+
+  const policyEvaluation = await evaluateUserPolicies(
+    supabase,
+    [receipt],
+    policiesRes.policies
+  );
+  const initialPolicySummary = policyEvaluation.byReceiptId[receipt.id] ?? {
+    receipt_id: receipt.id,
+    violations: [],
+    unevaluated: [],
+  };
 
   const queueIds = ((queueResult.data ?? []) as Array<{ id: string }>).map(
     (r) => r.id
@@ -90,6 +103,8 @@ export default async function ReceiptReviewPage({
     <ReceiptReviewClient
       key={fullReceipt.id}
       initialReceipt={fullReceipt}
+      initialPolicies={policiesRes.policies}
+      initialPolicySummary={initialPolicySummary}
       defaultCurrency={ctx.settings.default_currency || 'INR'}
       prevReceiptId={prevReceiptId}
       nextReceiptId={nextReceiptId}

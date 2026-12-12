@@ -4,6 +4,7 @@ import type { Receipt } from '@/types/database';
 import type { AnalyticsFilters } from '@/types';
 import { buildDashboardMetrics } from '@/lib/dashboard';
 import { getSpendingSummary } from '@/lib/analytics';
+import type { PolicyViolation, ReceiptPolicySummary } from '@/lib/policies';
 import {
   generateDetailedReceiptsCsv,
   generateExpenseReportPdf,
@@ -115,9 +116,32 @@ describe('lib/reports', () => {
 
     const dashboard = buildDashboardMetrics(receipts, 'INR', filters.dateRange);
     const analytics = getSpendingSummary(receipts, filters);
-    const detailedCsv = generateDetailedReceiptsCsv(receipts, filters);
+    const sampleViolation: PolicyViolation = {
+      policy_id: 'pol-1',
+      policy_name: 'Meal Cap',
+      policy_type: 'meal_limit',
+      policy_currency: 'INR',
+      receipt_id: '11111111-1111-1111-1111-111111111111',
+      severity: 'warning',
+      reason: '₹2,346.50 exceeds ₹500.00 limit.',
+      evaluated_amount: 2346.5,
+      limit_amount: 500,
+    };
+    const policyMap: Record<string, ReceiptPolicySummary> = {
+      '11111111-1111-1111-1111-111111111111': {
+        receipt_id: '11111111-1111-1111-1111-111111111111',
+        violations: [
+          sampleViolation,
+          { ...sampleViolation, policy_id: 'pol-2', policy_name: 'EU Cap' },
+        ],
+        unevaluated: [],
+      },
+    };
+    const detailedCsv = generateDetailedReceiptsCsv(receipts, filters, policyMap);
     const summaryCsv = generateSummaryCsv(receipts, filters);
-    const pdf = await generateExpenseReportPdf(receipts, filters, '2026-12-12');
+    const pdf = await generateExpenseReportPdf(receipts, filters, '2026-12-12', [
+      sampleViolation,
+    ]);
 
     const expectedTotal = 5072.05;
     expect(dashboard.confirmedSpend).toBe(expectedTotal);
@@ -132,10 +156,12 @@ describe('lib/reports', () => {
     expect(summaryCsv.rowCount).toBe(3);
     expect(pdf.rowCount).toBe(3);
 
-    // Verify UTF-8 BOM and formula neutralization
+    // Verify UTF-8 BOM, policy_violations column, and formula neutralization
     expect(detailedCsv.csv.startsWith('\uFEFF')).toBe(true);
     expect(detailedCsv.csv).toContain("'=SUM(1,2) Store");
     expect(detailedCsv.csv).toContain('receipt_id,merchant,receipt_date,category');
+    expect(detailedCsv.csv).toContain('policy_violations');
+    expect(detailedCsv.csv).toContain('Meal Cap; EU Cap');
     expect(summaryCsv.csv.startsWith('\uFEFF')).toBe(true);
     expect(summaryCsv.csv).toContain('5072.05');
 

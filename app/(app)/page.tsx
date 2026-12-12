@@ -1,6 +1,7 @@
 import { redirect } from 'next/navigation';
 import { createClient } from '@/lib/supabase/server';
 import { DashboardClient } from '@/components/dashboard/dashboard-client';
+import { evaluateUserPolicies, loadUserPolicies } from '@/lib/policies';
 import type { Receipt } from '@/types/database';
 
 export const dynamic = 'force-dynamic';
@@ -15,22 +16,34 @@ export default async function DashboardPage() {
     redirect('/login');
   }
 
-  const { data, error } = await supabase
-    .from('receipts')
-    .select('*')
-    .eq('user_id', user.id)
-    .order('created_at', { ascending: false });
+  const [receiptsRes, policiesRes] = await Promise.all([
+    supabase
+      .from('receipts')
+      .select('*')
+      .eq('user_id', user.id)
+      .order('created_at', { ascending: false }),
+    loadUserPolicies(supabase, user.id),
+  ]);
 
-  const rows = (data ?? []) as Receipt[];
-  const syncKey = rows
+  const rows = (receiptsRes.data ?? []) as Receipt[];
+  const evaluation = await evaluateUserPolicies(
+    supabase,
+    rows,
+    policiesRes.policies
+  );
+
+  const syncKey = `${rows
     .map((r) => `${r.id}:${r.status}:${r.converted_amount ?? ''}:${r.updated_at}`)
-    .join('|');
+    .join('|')}#${policiesRes.policies.map((p) => `${p.id}:${p.is_active}:${p.updated_at}`).join('|')}`;
 
   return (
     <DashboardClient
       key={syncKey}
       initialReceipts={rows}
-      initialError={error ? error.message : null}
+      initialPolicyEvaluation={evaluation}
+      initialError={
+        receiptsRes.error?.message || policiesRes.error || null
+      }
     />
   );
 }

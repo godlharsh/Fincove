@@ -7,7 +7,7 @@ export interface StatCardProps {
   value: string | number;
   icon: React.ReactNode;
   delta?: React.ReactNode;
-  sublabel?: string;
+  sublabel?: React.ReactNode;
   muted?: boolean;
   className?: string;
 }
@@ -50,9 +50,9 @@ export function StatCard({
       </div>
 
       {sublabel && (
-        <p className="text-xs text-[var(--color-text-muted)] truncate">
+        <div className="text-xs text-[var(--color-text-muted)] truncate">
           {sublabel}
-        </p>
+        </div>
       )}
     </Card>
   );

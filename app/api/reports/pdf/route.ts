@@ -16,17 +16,19 @@ export async function GET(request: Request) {
     }
 
     const url = new URL(request.url);
-    const { receipts, filters, error } = await loadReportContext(
-      supabase,
-      user.id,
-      url
-    );
+    const { receipts, filters, policyViolations, error } =
+      await loadReportContext(supabase, user.id, url);
 
     if (error) {
       return NextResponse.json({ error }, { status: 500 });
     }
 
-    const result = await generateExpenseReportPdf(receipts, filters);
+    const result = await generateExpenseReportPdf(
+      receipts,
+      filters,
+      undefined,
+      policyViolations
+    );
     if (result.rowCount === 0) {
       return NextResponse.json(
         {

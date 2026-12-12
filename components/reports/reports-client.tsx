@@ -44,9 +44,11 @@ import {
 import { formatCurrency, formatShortDate } from '@/lib/format';
 import type { Receipt } from '@/types/database';
 import type { DateRangeKey } from '@/types';
+import type { ReceiptPolicySummary } from '@/lib/policies';
 
 export interface ReportsClientProps {
   initialReceipts: Receipt[];
+  initialPolicyByReceiptId?: Record<string, ReceiptPolicySummary>;
   initialError?: string | null;
 }
 
@@ -54,6 +56,7 @@ type ExportKind = 'detailed-csv' | 'summary-csv' | 'pdf';
 
 export function ReportsClient({
   initialReceipts,
+  initialPolicyByReceiptId = {},
   initialError = null,
 }: ReportsClientProps) {
   const { toast } = useToast();
@@ -287,6 +290,23 @@ export function ReportsClient({
             : '—'}
         </span>
       ),
+    },
+    {
+      key: 'policy',
+      header: 'Policy',
+      render: (row) => {
+        const count = initialPolicyByReceiptId[row.id]?.violations.length ?? 0;
+        if (count === 0) {
+          return (
+            <span className="text-xs text-[var(--color-text-muted)]">—</span>
+          );
+        }
+        return (
+          <Badge variant="warning" className="tabular-nums">
+            {count} violation{count > 1 ? 's' : ''}
+          </Badge>
+        );
+      },
     },
   ];
 

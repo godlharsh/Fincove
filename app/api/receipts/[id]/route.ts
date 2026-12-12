@@ -9,6 +9,7 @@ import {
   type DuplicateCandidate,
 } from '@/lib/validation';
 import { computeReceiptConversion } from '@/lib/fx';
+import { evaluateUserPolicies, loadUserPolicies } from '@/lib/policies';
 import type {
   Json,
   Receipt,
@@ -416,14 +417,29 @@ export async function PATCH(
       savedLineItems = (insertedItems ?? []) as ReceiptLineItem[];
     }
 
+    const { policies } = await loadUserPolicies(supabase, user.id);
+    const policyEval = await evaluateUserPolicies(
+      supabase,
+      [updatedReceipt],
+      policies
+    );
+    const policySummary = policyEval.byReceiptId[updatedReceipt.id] ?? {
+      receipt_id: updatedReceipt.id,
+      violations: [],
+      unevaluated: [],
+    };
+
     revalidatePath('/');
     revalidatePath('/receipts');
     revalidatePath('/review');
+    revalidatePath('/policies');
+    revalidatePath('/reports');
     revalidatePath(`/receipts/${existing.id}/review`);
 
     return NextResponse.json({
       receipt: updatedReceipt,
       line_items: savedLineItems,
+      policy_summary: policySummary,
     });
   } catch (err) {
     return NextResponse.json(

@@ -5,6 +5,7 @@ import { PDFDocument, rgb, type PDFPage, type PDFFont } from 'pdf-lib';
 import fontkit from '@pdf-lib/fontkit';
 import type { Receipt } from '@/types/database';
 import type { AnalyticsFilters } from '@/types';
+import type { PolicyViolation } from '@/lib/policies';
 import {
   getDateRangeLabel,
   getLocalTodayIsoDate,
@@ -293,7 +294,8 @@ export interface PdfExportResult {
 export async function generateExpenseReportPdf(
   receipts: Receipt[],
   filters: AnalyticsFilters,
-  generatedDate: string = getLocalTodayIsoDate()
+  generatedDate: string = getLocalTodayIsoDate(),
+  policyViolations: PolicyViolation[] = []
 ): Promise<PdfExportResult> {
   const partitioned = partitionReceipts(receipts, filters);
   if (partitioned.included.length > MAX_PDF_RECEIPT_ROWS) {
@@ -316,6 +318,12 @@ export async function generateExpenseReportPdf(
     return b.created_at.localeCompare(a.created_at);
   });
 
+  const includedIds = new Set(sortedReceipts.map((r) => r.id));
+  const includedViolations = policyViolations.filter((v) =>
+    includedIds.has(v.receipt_id)
+  );
+  const receiptLookup = new Map(sortedReceipts.map((r) => [r.id, r]));
+
   const doc = await PDFDocument.create();
   doc.setTitle('FINCOVE Expense Report');
   doc.setCreator('FINCOVE');
@@ -334,6 +342,7 @@ export async function generateExpenseReportPdf(
         ? formatCurrency(Number(r.total_amount), r.original_currency)
         : '',
     ]),
+    ...includedViolations.flatMap((v) => [v.policy_name, v.reason]),
   ];
   const fonts = await createFontRegistry(doc, sampleTexts);
 
@@ -795,6 +804,44 @@ export async function generateExpenseReportPdf(
     });
 
     y -= rowHeight;
+  }
+
+  // Section 5: Policy Violations (omitted if none)
+  if (includedViolations.length > 0) {
+    y -= 14;
+    drawSectionHeading('Policy Violations');
+    for (const v of includedViolations) {
+      const rec = receiptLookup.get(v.receipt_id);
+      const recLabel = `${rec?.merchant?.trim() || rec?.file_name || v.receipt_id} (${rec?.receipt_date ?? '—'})`;
+      const reasonLines = wrapTextLines(
+        `${v.policy_name}: ${v.reason}`,
+        CONTENT_WIDTH - 175,
+        8.5,
+        fonts.regular,
+        2
+      );
+      const vRowHeight = reasonLines.length > 1 ? 26 : 18;
+      ensureSpace(vRowHeight + 6);
+
+      drawText(page, recLabel, {
+        x: MARGIN_X + 6,
+        y,
+        size: 8.5,
+        slots: fonts.bold,
+        color: NAVY,
+        maxWidth: 160,
+      });
+      reasonLines.forEach((line, lineIdx) => {
+        drawText(page, line, {
+          x: MARGIN_X + 174,
+          y: y - lineIdx * 10,
+          size: 8.5,
+          slots: fonts.regular,
+          color: SLATE,
+        });
+      });
+      y -= vRowHeight;
+    }
   }
 
   // Footer on every page
