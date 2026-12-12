@@ -1,11 +1,13 @@
 export {
   toMinorUnits,
   fromMinorUnits,
+  minorUnitsToDecimalString,
   allocateLargestRemainder,
   checkSplitNeedsAttention,
   computeShares,
   computeBalances,
   settleUp,
+  type NetBalanceDirection,
   type SplitGroupWithShares,
   type ComputedMemberShare,
   type ComputeSharesResult,

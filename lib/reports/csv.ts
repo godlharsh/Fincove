@@ -261,19 +261,14 @@ export function generateBalancesCsv(
   );
 
   for (const b of computation.balances) {
-    const status =
-      b.net_minor > BigInt(0)
-        ? 'owed'
-        : b.net_minor < BigInt(0)
-          ? 'owes'
-          : 'settled';
+    const status = b.net_direction;
     lines.push(
       formatCsvRow([
         b.name,
         b.email ?? '',
-        formatPlainAmount(b.paid_total),
-        formatPlainAmount(b.share_total),
-        formatPlainAmount(b.net_balance),
+        b.paid_total_decimal || formatPlainAmount(b.paid_total),
+        b.share_total_decimal || formatPlainAmount(b.share_total),
+        b.net_balance_decimal || formatPlainAmount(b.net_balance),
         status,
         b.currency,
       ])
@@ -290,7 +285,7 @@ export function generateBalancesCsv(
       formatCsvRow([
         t.from_name,
         t.to_name,
-        formatPlainAmount(t.amount),
+        t.amount_decimal || formatPlainAmount(t.amount),
         t.currency,
       ])
     );

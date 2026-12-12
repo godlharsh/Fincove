@@ -553,8 +553,8 @@ export function SplitsClient({
                   <>
                     <ul className="divide-y divide-[var(--color-border)]">
                       {data.computation.balances.map((b) => {
-                        const isOwed = b.net_minor > BigInt(0);
-                        const owes = b.net_minor < BigInt(0);
+                        const isOwed = b.net_direction === 'owed';
+                        const owes = b.net_direction === 'owes';
                         return (
                           <li
                             key={b.member_id}

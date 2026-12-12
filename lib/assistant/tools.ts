@@ -1132,9 +1132,9 @@ export function executeAssistantTool(
       const paidStr = formatCurrency(b.paid_total, b.currency);
       const shareStr = formatCurrency(b.share_total, b.currency);
       const netStr =
-        b.net_minor > BigInt(0)
+        b.net_direction === 'owed'
           ? `+${formatCurrency(b.net_balance, b.currency)} (is owed)`
-          : b.net_minor < BigInt(0)
+          : b.net_direction === 'owes'
             ? `-${formatCurrency(Math.abs(b.net_balance), b.currency)} (owes)`
             : formatCurrency(0, b.currency);
 

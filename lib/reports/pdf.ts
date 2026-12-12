@@ -865,9 +865,9 @@ export async function generateExpenseReportPdf(
     for (const b of splitComputation.balances) {
       ensureSpace(18);
       const netStr =
-        b.net_minor > BigInt(0)
+        b.net_direction === 'owed'
           ? `+${formatCurrency(b.net_balance, b.currency)} (owed)`
-          : b.net_minor < BigInt(0)
+          : b.net_direction === 'owes'
             ? `-${formatCurrency(Math.abs(b.net_balance), b.currency)} (owes)`
             : formatCurrency(0, b.currency);
 

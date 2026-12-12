@@ -5,6 +5,7 @@ import {
   checkSplitNeedsAttention,
   computeBalances,
   fromMinorUnits,
+  minorUnitsToDecimalString,
   toMinorUnits,
   type BalancesComputation,
   type SplitGroupWithShares,
@@ -23,7 +24,7 @@ export function validateCustomSharesAgainstReceiptTotal(
   originalCurrency: string,
   shareAmounts: number[]
 ):
-  | { ok: true; totalMinor: bigint; remainder: number }
+  | { ok: true; totalDecimal: string; remainder: number }
   | { ok: false; remainder: number; message: string } {
   const decimals = getCurrencyDecimalPlaces(originalCurrency || 'INR');
   if (!Number.isFinite(receiptTotal) || receiptTotal <= 0) {
@@ -55,7 +56,11 @@ export function validateCustomSharesAgainstReceiptTotal(
       message: `Custom shares must equal ${receiptTotal.toFixed(decimals)} ${originalCurrency} (${Math.abs(remainder).toFixed(decimals)} ${label}).`,
     };
   }
-  return { ok: true, totalMinor: targetMinor, remainder: 0 };
+  return {
+    ok: true,
+    totalDecimal: minorUnitsToDecimalString(targetMinor, decimals),
+    remainder: 0,
+  };
 }
 
 /**

@@ -5,11 +5,17 @@ export interface SplitGroupWithShares extends SplitGroup {
   shares: SplitShare[];
 }
 
+export type NetBalanceDirection = 'owed' | 'owes' | 'settled';
+
+// ---------------------------------------------------------------------------
+// Public / API DTO types (strictly JSON-serializable, never contain BigInt)
+// ---------------------------------------------------------------------------
+
 export interface ComputedMemberShare {
   member_id: string;
   original_amount: number | null;
   target_amount: number;
-  target_minor: bigint;
+  target_amount_decimal: string;
 }
 
 export interface ComputeSharesResult {
@@ -18,7 +24,7 @@ export interface ComputeSharesResult {
   reason: string | null;
   targetCurrency: string;
   targetTotal: number;
-  targetTotalMinor: bigint;
+  targetTotalDecimal: string;
   shares: ComputedMemberShare[];
 }
 
@@ -28,9 +34,12 @@ export interface MemberBalance {
   email: string | null;
   is_self: boolean;
   paid_total: number;
+  paid_total_decimal: string;
   share_total: number;
+  share_total_decimal: string;
   net_balance: number;
-  net_minor: bigint;
+  net_balance_decimal: string;
+  net_direction: NetBalanceDirection;
   currency: string;
 }
 
@@ -40,11 +49,89 @@ export interface SettlementTransfer {
   to_member_id: string;
   to_name: string;
   amount: number;
-  amount_minor: bigint;
+  amount_decimal: string;
   currency: string;
 }
 
-export function toMinorUnits(amount: number, decimals: number): bigint {
+export interface BalancesComputation {
+  balances: MemberBalance[];
+  transfers: SettlementTransfer[];
+  activeSplitCount: number;
+  needsAttentionCount: number;
+  includedReceiptIds: string[];
+  targetCurrency: string;
+}
+
+// ---------------------------------------------------------------------------
+// Internal exact minor-unit types (BigInt stays strictly inside math.ts)
+// ---------------------------------------------------------------------------
+
+interface InternalMemberShare {
+  member_id: string;
+  original_amount: number | null;
+  target_minor: bigint;
+}
+
+interface InternalComputeSharesResult {
+  ok: boolean;
+  needsAttention: boolean;
+  reason: string | null;
+  targetCurrency: string;
+  targetDecimals: number;
+  targetTotalMinor: bigint;
+  shares: InternalMemberShare[];
+}
+
+interface InternalMemberBalance {
+  member_id: string;
+  name: string;
+  email: string | null;
+  is_self: boolean;
+  paid_minor: bigint;
+  share_minor: bigint;
+  net_minor: bigint;
+}
+
+interface InternalSettlementTransfer {
+  from_member_id: string;
+  from_name: string;
+  to_member_id: string;
+  to_name: string;
+  amount_minor: bigint;
+}
+
+export function toMinorUnits(
+  amount: number | string,
+  decimals: number
+): bigint {
+  if (typeof amount === 'string') {
+    const trimmed = amount.trim();
+    const match = /^(-?)(\d+)(?:\.(\d+))?$/.exec(trimmed);
+    if (!match) {
+      throw new Error('Amount string must be a valid finite decimal.');
+    }
+    const negative = match[1] === '-';
+    const intPart = match[2] ?? '0';
+    const fracRaw = match[3] ?? '';
+    let digits: bigint;
+    if (decimals <= 0) {
+      digits = BigInt(intPart);
+      if (fracRaw.length > 0 && Number(fracRaw[0]) >= 5) {
+        digits += BigInt(1);
+      }
+    } else if (fracRaw.length <= decimals) {
+      digits = BigInt(`${intPart}${fracRaw.padEnd(decimals, '0')}`);
+    } else {
+      const kept = fracRaw.slice(0, decimals);
+      const nextDigit = Number(fracRaw[decimals] ?? '0');
+      digits = BigInt(`${intPart}${kept}`);
+      if (nextDigit >= 5) {
+        digits += BigInt(1);
+      }
+    }
+    return negative && digits !== BigInt(0) ? -digits : digits;
+  }
+
   if (!Number.isFinite(amount)) {
     throw new Error('Amount must be a finite number.');
   }
@@ -53,22 +140,30 @@ export function toMinorUnits(amount: number, decimals: number): bigint {
   const unsigned = negative ? fixed.slice(1) : fixed;
   const [intPart = '0', fracPart = ''] = unsigned.split('.');
   const digits = BigInt(`${intPart}${fracPart.padEnd(decimals, '0')}`);
-  return negative ? -digits : digits;
+  return negative && digits !== BigInt(0) ? -digits : digits;
+}
+
+export function minorUnitsToDecimalString(
+  minor: bigint,
+  decimals: number
+): string {
+  const negative = minor < BigInt(0);
+  const abs = negative ? -minor : minor;
+  if (decimals <= 0) {
+    return negative && abs !== BigInt(0)
+      ? `-${abs.toString()}`
+      : abs.toString();
+  }
+  const divisor = BigInt(10) ** BigInt(decimals);
+  const intPart = abs / divisor;
+  const fracPart = (abs % divisor).toString().padStart(decimals, '0');
+  const prefix = negative && abs !== BigInt(0) ? '-' : '';
+  return `${prefix}${intPart.toString()}.${fracPart}`;
 }
 
 export function fromMinorUnits(minor: bigint, decimals: number): number {
-  const negative = minor < BigInt(0);
-  const abs = negative ? -minor : minor;
-  const divisor = BigInt(10) ** BigInt(decimals);
-  const intPart = abs / divisor;
-  const fracPart = abs % divisor;
-  if (decimals === 0) {
-    const val = Number(intPart);
-    return negative && val !== 0 ? -val : val;
-  }
-  const str = `${intPart}.${fracPart.toString().padStart(decimals, '0')}`;
-  const val = Number(str);
-  return negative && val !== 0 ? -val : val;
+  const val = Number(minorUnitsToDecimalString(minor, decimals));
+  return Object.is(val, -0) ? 0 : val;
 }
 
 /**
@@ -211,12 +306,12 @@ export function checkSplitNeedsAttention(
 }
 
 /**
- * Computes exact per-member shares in the receipt's target currency.
+ * Internal exact minor-unit per-member share computation.
  */
-export function computeShares(
+function computeSharesInternal(
   receipt: Receipt,
   split: SplitGroupWithShares
-): ComputeSharesResult {
+): InternalComputeSharesResult {
   const targetCurrency = (
     receipt.target_currency ||
     receipt.original_currency ||
@@ -233,7 +328,7 @@ export function computeShares(
       needsAttention: true,
       reason: check.reason,
       targetCurrency,
-      targetTotal: 0,
+      targetDecimals,
       targetTotalMinor: BigInt(0),
       shares: [],
     };
@@ -256,13 +351,12 @@ export function computeShares(
 
   const allocatedMinor = allocateLargestRemainder(targetTotalMinor, weights);
 
-  const shares: ComputedMemberShare[] = sortedShares.map((s, idx) => ({
+  const shares: InternalMemberShare[] = sortedShares.map((s, idx) => ({
     member_id: s.member_id,
     original_amount:
       split.split_mode === 'custom' && s.share_amount !== null
         ? Number(s.share_amount)
         : null,
-    target_amount: fromMinorUnits(allocatedMinor[idx], targetDecimals),
     target_minor: allocatedMinor[idx],
   }));
 
@@ -271,24 +365,116 @@ export function computeShares(
     needsAttention: false,
     reason: null,
     targetCurrency,
-    targetTotal: fromMinorUnits(targetTotalMinor, targetDecimals),
+    targetDecimals,
     targetTotalMinor,
     shares,
   };
 }
 
-export interface BalancesComputation {
-  balances: MemberBalance[];
-  transfers: SettlementTransfer[];
-  activeSplitCount: number;
-  needsAttentionCount: number;
-  includedReceiptIds: string[];
-  targetCurrency: string;
+/**
+ * Computes exact per-member shares in the receipt's target currency as a JSON-safe DTO.
+ */
+export function computeShares(
+  receipt: Receipt,
+  split: SplitGroupWithShares
+): ComputeSharesResult {
+  const internal = computeSharesInternal(receipt, split);
+  return {
+    ok: internal.ok,
+    needsAttention: internal.needsAttention,
+    reason: internal.reason,
+    targetCurrency: internal.targetCurrency,
+    targetTotal: fromMinorUnits(internal.targetTotalMinor, internal.targetDecimals),
+    targetTotalDecimal: minorUnitsToDecimalString(
+      internal.targetTotalMinor,
+      internal.targetDecimals
+    ),
+    shares: internal.shares.map((s) => ({
+      member_id: s.member_id,
+      original_amount: s.original_amount,
+      target_amount: fromMinorUnits(s.target_minor, internal.targetDecimals),
+      target_amount_decimal: minorUnitsToDecimalString(
+        s.target_minor,
+        internal.targetDecimals
+      ),
+    })),
+  };
+}
+
+function getNetDirection(netMinor: bigint): NetBalanceDirection {
+  if (netMinor > BigInt(0)) return 'owed';
+  if (netMinor < BigInt(0)) return 'owes';
+  return 'settled';
+}
+
+function settleUpInternal(
+  balances: InternalMemberBalance[]
+): InternalSettlementTransfer[] {
+  const creditors = balances
+    .filter((b) => b.net_minor > BigInt(0))
+    .map((b) => ({
+      member_id: b.member_id,
+      name: b.name,
+      remaining: b.net_minor,
+    }))
+    .sort((a, b) =>
+      b.remaining === a.remaining
+        ? a.member_id.localeCompare(b.member_id)
+        : b.remaining > a.remaining
+          ? 1
+          : -1
+    );
+
+  const debtors = balances
+    .filter((b) => b.net_minor < BigInt(0))
+    .map((b) => ({
+      member_id: b.member_id,
+      name: b.name,
+      remaining: -b.net_minor,
+    }))
+    .sort((a, b) =>
+      b.remaining === a.remaining
+        ? a.member_id.localeCompare(b.member_id)
+        : b.remaining > a.remaining
+          ? 1
+          : -1
+    );
+
+  const transfers: InternalSettlementTransfer[] = [];
+  let ci = 0;
+  let di = 0;
+
+  while (ci < creditors.length && di < debtors.length) {
+    const creditor = creditors[ci];
+    const debtor = debtors[di];
+    const transferMinor =
+      creditor.remaining < debtor.remaining
+        ? creditor.remaining
+        : debtor.remaining;
+
+    if (transferMinor > BigInt(0)) {
+      transfers.push({
+        from_member_id: debtor.member_id,
+        from_name: debtor.name,
+        to_member_id: creditor.member_id,
+        to_name: creditor.name,
+        amount_minor: transferMinor,
+      });
+    }
+
+    creditor.remaining -= transferMinor;
+    debtor.remaining -= transferMinor;
+
+    if (creditor.remaining === BigInt(0)) ci += 1;
+    if (debtor.remaining === BigInt(0)) di += 1;
+  }
+
+  return transfers;
 }
 
 /**
  * Computes exact net balances across all valid confirmed split receipts in targetCurrency,
- * plus greedy minimal settle-up transfers. Balances always sum to exact zero.
+ * plus greedy minimal settle-up transfers. Returns strictly JSON-safe DTOs.
  */
 export function computeBalances(
   receipts: Receipt[],
@@ -329,7 +515,7 @@ export function computeBalances(
       continue;
     }
 
-    const computed = computeShares(receipt, split);
+    const computed = computeSharesInternal(receipt, split);
     if (!computed.ok || split.needs_attention) {
       needsAttentionCount += 1;
       continue;
@@ -357,7 +543,7 @@ export function computeBalances(
     includedReceiptIds.push(receipt.id);
   }
 
-  const balances: MemberBalance[] = members
+  const internalBalances: InternalMemberBalance[] = members
     .map((m) => {
       const paidMinor = paidMinorMap.get(m.id) ?? BigInt(0);
       const shareMinor = shareMinorMap.get(m.id) ?? BigInt(0);
@@ -367,11 +553,9 @@ export function computeBalances(
         name: m.name,
         email: m.email,
         is_self: m.is_self,
-        paid_total: fromMinorUnits(paidMinor, targetDecimals),
-        share_total: fromMinorUnits(shareMinor, targetDecimals),
-        net_balance: fromMinorUnits(netMinor, targetDecimals),
+        paid_minor: paidMinor,
+        share_minor: shareMinor,
         net_minor: netMinor,
-        currency: normalizedTarget,
       };
     })
     .sort((a, b) => {
@@ -379,7 +563,35 @@ export function computeBalances(
       return b.net_minor > a.net_minor ? 1 : -1;
     });
 
-  const transfers = settleUp(balances, targetDecimals, normalizedTarget);
+  const internalTransfers = settleUpInternal(internalBalances);
+
+  const balances: MemberBalance[] = internalBalances.map((b) => ({
+    member_id: b.member_id,
+    name: b.name,
+    email: b.email,
+    is_self: b.is_self,
+    paid_total: fromMinorUnits(b.paid_minor, targetDecimals),
+    paid_total_decimal: minorUnitsToDecimalString(b.paid_minor, targetDecimals),
+    share_total: fromMinorUnits(b.share_minor, targetDecimals),
+    share_total_decimal: minorUnitsToDecimalString(
+      b.share_minor,
+      targetDecimals
+    ),
+    net_balance: fromMinorUnits(b.net_minor, targetDecimals),
+    net_balance_decimal: minorUnitsToDecimalString(b.net_minor, targetDecimals),
+    net_direction: getNetDirection(b.net_minor),
+    currency: normalizedTarget,
+  }));
+
+  const transfers: SettlementTransfer[] = internalTransfers.map((t) => ({
+    from_member_id: t.from_member_id,
+    from_name: t.from_name,
+    to_member_id: t.to_member_id,
+    to_name: t.to_name,
+    amount: fromMinorUnits(t.amount_minor, targetDecimals),
+    amount_decimal: minorUnitsToDecimalString(t.amount_minor, targetDecimals),
+    currency: normalizedTarget,
+  }));
 
   return {
     balances,
@@ -393,77 +605,42 @@ export function computeBalances(
 
 /**
  * Greedy settlement matching largest creditor with largest debtor in exact minor units.
+ * Converts DTO decimal values to internal BigInt minor units and returns a JSON-safe DTO list.
  */
 export function settleUp(
   balances: MemberBalance[],
   decimalsOverride?: number,
   currencyOverride?: string
 ): SettlementTransfer[] {
-  const currency =
-    currencyOverride ?? balances[0]?.currency ?? 'INR';
-  const decimals =
-    decimalsOverride ?? getCurrencyDecimalPlaces(currency);
+  const currency = currencyOverride ?? balances[0]?.currency ?? 'INR';
+  const decimals = decimalsOverride ?? getCurrencyDecimalPlaces(currency);
 
-  const creditors = balances
-    .filter((b) => b.net_minor > BigInt(0))
-    .map((b) => ({
-      member_id: b.member_id,
-      name: b.name,
-      remaining: b.net_minor,
-    }))
-    .sort((a, b) =>
-      b.remaining === a.remaining
-        ? a.member_id.localeCompare(b.member_id)
-        : b.remaining > a.remaining
-          ? 1
-          : -1
-    );
+  const internalBalances: InternalMemberBalance[] = balances.map((b) => ({
+    member_id: b.member_id,
+    name: b.name,
+    email: b.email,
+    is_self: b.is_self,
+    paid_minor: toMinorUnits(
+      b.paid_total_decimal ?? b.paid_total,
+      decimals
+    ),
+    share_minor: toMinorUnits(
+      b.share_total_decimal ?? b.share_total,
+      decimals
+    ),
+    net_minor: toMinorUnits(
+      b.net_balance_decimal ?? b.net_balance,
+      decimals
+    ),
+  }));
 
-  const debtors = balances
-    .filter((b) => b.net_minor < BigInt(0))
-    .map((b) => ({
-      member_id: b.member_id,
-      name: b.name,
-      remaining: -b.net_minor,
-    }))
-    .sort((a, b) =>
-      b.remaining === a.remaining
-        ? a.member_id.localeCompare(b.member_id)
-        : b.remaining > a.remaining
-          ? 1
-          : -1
-    );
-
-  const transfers: SettlementTransfer[] = [];
-  let ci = 0;
-  let di = 0;
-
-  while (ci < creditors.length && di < debtors.length) {
-    const creditor = creditors[ci];
-    const debtor = debtors[di];
-    const transferMinor =
-      creditor.remaining < debtor.remaining
-        ? creditor.remaining
-        : debtor.remaining;
-
-    if (transferMinor > BigInt(0)) {
-      transfers.push({
-        from_member_id: debtor.member_id,
-        from_name: debtor.name,
-        to_member_id: creditor.member_id,
-        to_name: creditor.name,
-        amount: fromMinorUnits(transferMinor, decimals),
-        amount_minor: transferMinor,
-        currency,
-      });
-    }
-
-    creditor.remaining -= transferMinor;
-    debtor.remaining -= transferMinor;
-
-    if (creditor.remaining === BigInt(0)) ci += 1;
-    if (debtor.remaining === BigInt(0)) di += 1;
-  }
-
-  return transfers;
+  return settleUpInternal(internalBalances).map((t) => ({
+    from_member_id: t.from_member_id,
+    from_name: t.from_name,
+    to_member_id: t.to_member_id,
+    to_name: t.to_name,
+    amount: fromMinorUnits(t.amount_minor, decimals),
+    amount_decimal: minorUnitsToDecimalString(t.amount_minor, decimals),
+    currency,
+  }));
 }
