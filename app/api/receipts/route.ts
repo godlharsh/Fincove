@@ -1,9 +1,8 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { dateRangeSchema, receiptCreateSchema } from '@/lib/validation';
-import { getDateRangeCutoff } from '@/lib/dashboard';
+import { loadUserReceiptsWithDetails } from '@/lib/supabase/receipts-loader';
 import type { Receipt } from '@/types/database';
-import type { ReceiptWithUrl } from '@/types';
 
 export async function GET(request: Request) {
   try {
@@ -21,48 +20,15 @@ export async function GET(request: Request) {
     const rangeParam = url.searchParams.get('range');
     const parsedRange = dateRangeSchema.safeParse(rangeParam);
 
-    let query = supabase
-      .from('receipts')
-      .select('*')
-      .eq('user_id', user.id)
-      .order('created_at', { ascending: false });
-
-    if (parsedRange.success) {
-      const cutoff = getDateRangeCutoff(parsedRange.data);
-      if (cutoff) {
-        query = query.gte('created_at', cutoff.toISOString());
-      }
-    }
-
-    const { data, error } = await query;
+    const { receipts, error } = await loadUserReceiptsWithDetails(
+      supabase,
+      user.id,
+      parsedRange.success ? parsedRange.data : undefined
+    );
 
     if (error) {
-      return NextResponse.json({ error: error.message }, { status: 500 });
+      return NextResponse.json({ error }, { status: 500 });
     }
-
-    const rows = (data ?? []) as Receipt[];
-    if (rows.length === 0) {
-      return NextResponse.json({ receipts: [] as ReceiptWithUrl[] });
-    }
-
-    const paths = rows.map((r) => r.file_path);
-    const { data: signedData } = await supabase.storage
-      .from('receipts')
-      .createSignedUrls(paths, 3600);
-
-    const signedByPath = new Map<string, string | null>();
-    if (signedData) {
-      for (const entry of signedData) {
-        if (entry.path) {
-          signedByPath.set(entry.path, entry.signedUrl ?? null);
-        }
-      }
-    }
-
-    const receipts: ReceiptWithUrl[] = rows.map((row) => ({
-      ...row,
-      signedUrl: signedByPath.get(row.file_path) ?? null,
-    }));
 
     return NextResponse.json({ receipts });
   } catch (err) {

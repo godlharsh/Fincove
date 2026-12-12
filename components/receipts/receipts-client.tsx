@@ -11,11 +11,17 @@ import {
   Receipt as ReceiptIcon,
   ExternalLink,
   CopyCheck,
+  ScanSearch,
+  RotateCcw,
+  AlertCircle,
+  AlertTriangle,
+  Info,
+  CheckCircle2,
 } from 'lucide-react';
 import { PageHeader } from '@/components/ui/page-header';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
-import { Badge } from '@/components/ui/badge';
+import { Badge, type BadgeVariant } from '@/components/ui/badge';
 import { ReceiptStatusBadge } from '@/components/ui/status-badge';
 import { Dialog } from '@/components/ui/dialog';
 import { EmptyState } from '@/components/ui/empty-state';
@@ -24,15 +30,46 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { DataTable, type DataTableColumn } from '@/components/ui/data-table';
 import { useToast } from '@/components/ui/toast';
 import {
+  formatCurrency,
   formatDateTime,
   formatFileSize,
-  formatRelativeTime,
+  formatShortDate,
 } from '@/lib/format';
+import type {
+  FieldConfidence,
+  Receipt,
+  ReceiptLineItem,
+  ValidationFlag,
+} from '@/types/database';
 import type { ReceiptWithUrl } from '@/types';
+import { cn } from '@/lib/cn';
 
 export interface ReceiptsClientProps {
   initialReceipts: ReceiptWithUrl[];
   initialError?: string | null;
+}
+
+function getConfidenceBadge(
+  value: string | number | null | undefined,
+  confidence: number | undefined
+): { label: string; variant: BadgeVariant } {
+  if (value === null || value === undefined || value === '') {
+    return { label: 'Not found', variant: 'neutral' };
+  }
+  if (typeof confidence !== 'number' || !Number.isFinite(confidence)) {
+    return { label: 'Extracted', variant: 'neutral' };
+  }
+  const pct = Math.round(confidence * 100);
+  if (confidence >= 0.85) return { label: `High ${pct}%`, variant: 'success' };
+  if (confidence >= 0.6) return { label: `Medium ${pct}%`, variant: 'warning' };
+  return { label: `Low ${pct}%`, variant: 'danger' };
+}
+
+function getFlagSummary(flags: ValidationFlag[] | null) {
+  const list = Array.isArray(flags) ? flags : [];
+  const errors = list.filter((f) => f.severity === 'error').length;
+  const warnings = list.filter((f) => f.severity === 'warning').length;
+  return { total: list.length, errors, warnings, list };
 }
 
 export function ReceiptsClient({
@@ -45,15 +82,20 @@ export function ReceiptsClient({
     React.useState<ReceiptWithUrl[]>(initialReceipts);
   const [isLoading, setIsLoading] = React.useState(false);
   const [error, setError] = React.useState<string | null>(initialError);
+  const [scanningIds, setScanningIds] = React.useState<Record<string, boolean>>({});
 
-  const [viewerReceipt, setViewerReceipt] =
-    React.useState<ReceiptWithUrl | null>(null);
+  const [viewerReceiptId, setViewerReceiptId] = React.useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] =
     React.useState<ReceiptWithUrl | null>(null);
   const [isDeleting, setIsDeleting] = React.useState(false);
 
-  const loadReceipts = React.useCallback(async () => {
-    setIsLoading(true);
+  const viewerReceipt = React.useMemo(
+    () => receipts.find((r) => r.id === viewerReceiptId) ?? null,
+    [receipts, viewerReceiptId]
+  );
+
+  const loadReceipts = React.useCallback(async (silent = false) => {
+    if (!silent) setIsLoading(true);
     setError(null);
     try {
       const response = await fetch('/api/receipts', { cache: 'no-store' });
@@ -72,9 +114,63 @@ export function ReceiptsClient({
         err instanceof Error ? err.message : 'Unable to fetch receipts.'
       );
     } finally {
-      setIsLoading(false);
+      if (!silent) setIsLoading(false);
     }
   }, []);
+
+  const handleScanReceipt = async (row: ReceiptWithUrl) => {
+    setScanningIds((prev) => ({ ...prev, [row.id]: true }));
+    setReceipts((prev) =>
+      prev.map((item) =>
+        item.id === row.id
+          ? { ...item, status: 'processing', extraction_error: null }
+          : item
+      )
+    );
+
+    try {
+      const response = await fetch(`/api/receipts/${row.id}/extract`, {
+        method: 'POST',
+      });
+      const payload = (await response.json().catch(() => null)) as {
+        receipt?: Receipt;
+        line_items?: ReceiptLineItem[];
+        error?: string;
+      } | null;
+
+      if (!response.ok) {
+        if (payload?.receipt) {
+          setReceipts((prev) =>
+            prev.map((item) =>
+              item.id === row.id ? { ...item, ...payload.receipt } : item
+            )
+          );
+        }
+        throw new Error(payload?.error || 'AI extraction failed.');
+      }
+
+      await loadReceipts(true);
+      toast({
+        variant: 'success',
+        title: 'Receipt scanned',
+        description: `${row.file_name} is ready for review.`,
+      });
+    } catch (err) {
+      toast({
+        variant: 'error',
+        title: 'Scan failed',
+        description:
+          err instanceof Error ? err.message : 'Could not extract receipt.',
+      });
+      await loadReceipts(true);
+    } finally {
+      setScanningIds((prev) => {
+        const next = { ...prev };
+        delete next[row.id];
+        return next;
+      });
+    }
+  };
 
   const handleConfirmDelete = async () => {
     if (!deleteTarget) return;
@@ -93,8 +189,8 @@ export function ReceiptsClient({
       }
 
       setReceipts((prev) => prev.filter((item) => item.id !== deleteTarget.id));
-      if (viewerReceipt?.id === deleteTarget.id) {
-        setViewerReceipt(null);
+      if (viewerReceiptId === deleteTarget.id) {
+        setViewerReceiptId(null);
       }
 
       toast({
@@ -121,41 +217,60 @@ export function ReceiptsClient({
       header: 'Preview',
       render: (row) => {
         const isImage = row.mime_type.startsWith('image/');
+        const summary = getFlagSummary(row.validation_flags);
+        const hasIssue =
+          row.status === 'failed' || summary.errors > 0 || summary.warnings > 0;
+
         return (
-          <button
-            type="button"
-            onClick={() => setViewerReceipt(row)}
-            aria-label={`Preview ${row.file_name}`}
-            className="h-11 w-11 overflow-hidden rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface-muted)] flex items-center justify-center hover:border-[var(--color-accent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent)] transition-colors duration-150 cursor-pointer"
-          >
-            {isImage && row.signedUrl ? (
-              <Image
-                src={row.signedUrl}
-                alt={row.file_name}
-                width={44}
-                height={44}
-                unoptimized
-                className="h-full w-full object-cover"
-              />
-            ) : (
-              <FileText className="h-5 w-5 text-[var(--color-navy)]" />
-            )}
-          </button>
+          <div className="flex items-center gap-2">
+            <span
+              className={cn(
+                'h-8 w-1 rounded-full shrink-0',
+                row.status === 'failed' || summary.errors > 0
+                  ? 'bg-[var(--color-danger)]'
+                  : summary.warnings > 0
+                    ? 'bg-[var(--color-warning)]'
+                    : hasIssue
+                      ? 'bg-[var(--color-warning)]'
+                      : 'bg-transparent'
+              )}
+              aria-hidden="true"
+            />
+            <button
+              type="button"
+              onClick={() => setViewerReceiptId(row.id)}
+              aria-label={`Preview ${row.file_name}`}
+              className="h-11 w-11 overflow-hidden rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface-muted)] flex items-center justify-center hover:border-[var(--color-accent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent)] transition-colors duration-150 cursor-pointer"
+            >
+              {isImage && row.signedUrl ? (
+                <Image
+                  src={row.signedUrl}
+                  alt={row.file_name}
+                  width={44}
+                  height={44}
+                  unoptimized
+                  className="h-full w-full object-cover"
+                />
+              ) : (
+                <FileText className="h-5 w-5 text-[var(--color-navy)]" />
+              )}
+            </button>
+          </div>
         );
       },
     },
     {
-      key: 'file_name',
-      header: 'File',
+      key: 'merchant',
+      header: 'Merchant / File',
       render: (row) => (
         <div className="min-w-0">
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => setViewerReceipt(row)}
-              className="truncate max-w-[220px] sm:max-w-[300px] text-left font-medium text-[var(--color-text-primary)] hover:text-[var(--color-accent)] focus-visible:outline-none focus-visible:underline cursor-pointer"
+              onClick={() => setViewerReceiptId(row.id)}
+              className="truncate max-w-[200px] sm:max-w-[260px] text-left font-medium text-[var(--color-text-primary)] hover:text-[var(--color-accent)] focus-visible:outline-none focus-visible:underline cursor-pointer"
             >
-              {row.file_name}
+              {row.merchant ?? row.file_name}
             </button>
             {row.duplicate_of && (
               <Badge variant="danger">
@@ -164,11 +279,80 @@ export function ReceiptsClient({
               </Badge>
             )}
           </div>
-          <p className="mt-0.5 text-xs text-[var(--color-text-muted)] tabular-nums">
+          <p className="mt-0.5 text-xs text-[var(--color-text-muted)] truncate max-w-[240px]">
+            {row.merchant ? `${row.file_name} · ` : ''}
             {formatFileSize(row.file_size)}
           </p>
         </div>
       ),
+    },
+    {
+      key: 'date',
+      header: 'Date',
+      render: (row) => (
+        <span className="text-sm text-[var(--color-text-secondary)] tabular-nums">
+          {formatShortDate(row.receipt_date)}
+        </span>
+      ),
+    },
+    {
+      key: 'amount',
+      header: 'Amount',
+      align: 'right',
+      render: (row) => (
+        <span className="font-medium text-[var(--color-text-primary)]">
+          {row.total_amount !== null
+            ? formatCurrency(Number(row.total_amount), row.original_currency)
+            : '—'}
+        </span>
+      ),
+    },
+    {
+      key: 'category',
+      header: 'Category',
+      render: (row) => (
+        <span className="text-sm text-[var(--color-text-secondary)]">
+          {row.category ?? '—'}
+        </span>
+      ),
+    },
+    {
+      key: 'flags',
+      header: 'Flags',
+      render: (row) => {
+        const summary = getFlagSummary(row.validation_flags);
+        if (row.status === 'uploaded' || row.status === 'processing') {
+          return <span className="text-xs text-[var(--color-text-muted)]">—</span>;
+        }
+        if (row.status === 'failed') {
+          return (
+            <Badge variant="danger">
+              <AlertCircle className="h-3 w-3" />
+              Error
+            </Badge>
+          );
+        }
+        if (summary.total === 0) {
+          return (
+            <Badge variant="success">
+              <CheckCircle2 className="h-3 w-3" />
+              0 flags
+            </Badge>
+          );
+        }
+        const badgeVariant: BadgeVariant =
+          summary.errors > 0 ? 'danger' : summary.warnings > 0 ? 'warning' : 'neutral';
+        return (
+          <Badge variant={badgeVariant} className="tabular-nums">
+            {summary.errors > 0 ? (
+              <AlertCircle className="h-3 w-3" />
+            ) : (
+              <AlertTriangle className="h-3 w-3" />
+            )}
+            {summary.total} flag{summary.total > 1 ? 's' : ''}
+          </Badge>
+        );
+      },
     },
     {
       key: 'status',
@@ -176,55 +360,97 @@ export function ReceiptsClient({
       render: (row) => <ReceiptStatusBadge status={row.status} />,
     },
     {
-      key: 'uploaded',
-      header: 'Uploaded',
-      render: (row) => (
-        <div>
-          <p className="text-sm text-[var(--color-text-primary)]">
-            {formatRelativeTime(row.created_at)}
-          </p>
-          <p className="text-xs text-[var(--color-text-muted)] tabular-nums">
-            {formatDateTime(row.created_at)}
-          </p>
-        </div>
-      ),
-    },
-    {
       key: 'actions',
       header: 'Actions',
       align: 'right',
-      render: (row) => (
-        <div className="inline-flex items-center justify-end gap-1.5">
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => setViewerReceipt(row)}
-            aria-label={`Open ${row.file_name}`}
-            className="min-h-[40px] min-w-[40px]"
-            leftIcon={<Eye className="h-4 w-4" />}
-          >
-            <span className="hidden sm:inline">View</span>
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => setDeleteTarget(row)}
-            aria-label={`Delete ${row.file_name}`}
-            className="min-h-[40px] min-w-[40px] text-[var(--color-danger)] hover:bg-[#FEF2F2] hover:text-[var(--color-danger)]"
-            leftIcon={<Trash2 className="h-4 w-4" />}
-          >
-            <span className="hidden sm:inline">Delete</span>
-          </Button>
-        </div>
-      ),
+      render: (row) => {
+        const isScanning = Boolean(scanningIds[row.id]) || row.status === 'processing';
+        const canScan = row.status === 'uploaded' || row.status === 'failed';
+
+        return (
+          <div className="inline-flex items-center justify-end gap-1">
+            {canScan && (
+              <Button
+                variant="outline"
+                size="sm"
+                isLoading={isScanning}
+                onClick={() => void handleScanReceipt(row)}
+                className="min-h-[40px]"
+                leftIcon={
+                  row.status === 'failed' ? (
+                    <RotateCcw className="h-3.5 w-3.5" />
+                  ) : (
+                    <ScanSearch className="h-3.5 w-3.5" />
+                  )
+                }
+              >
+                {row.status === 'failed' ? 'Retry scan' : 'Scan'}
+              </Button>
+            )}
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => setViewerReceiptId(row.id)}
+              aria-label={`Open ${row.file_name}`}
+              className="min-h-[40px] min-w-[40px]"
+              leftIcon={<Eye className="h-4 w-4" />}
+            >
+              <span className="hidden xl:inline">View</span>
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => setDeleteTarget(row)}
+              aria-label={`Delete ${row.file_name}`}
+              className="min-h-[40px] min-w-[40px] text-[var(--color-danger)] hover:bg-[#FEF2F2] hover:text-[var(--color-danger)]"
+              leftIcon={<Trash2 className="h-4 w-4" />}
+            >
+              <span className="hidden xl:inline">Delete</span>
+            </Button>
+          </div>
+        );
+      },
     },
   ];
+
+  const renderConfidenceRow = (
+    label: string,
+    displayValue: string,
+    rawValue: string | number | null | undefined,
+    confidenceKey: keyof FieldConfidence
+  ) => {
+    const conf = viewerReceipt?.field_confidence?.[confidenceKey];
+    const badge = getConfidenceBadge(rawValue, conf);
+
+    return (
+      <div className="flex items-start justify-between gap-3 rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2.5">
+        <div className="min-w-0">
+          <p className="text-[11px] font-medium uppercase tracking-wider text-[var(--color-text-muted)]">
+            {label}
+          </p>
+          <p
+            className={cn(
+              'mt-0.5 text-sm font-medium break-words',
+              rawValue === null || rawValue === undefined || rawValue === ''
+                ? 'text-[var(--color-text-muted)]'
+                : 'text-[var(--color-text-primary)]'
+            )}
+          >
+            {displayValue}
+          </p>
+        </div>
+        <Badge variant={badge.variant} className="shrink-0 mt-0.5 tabular-nums">
+          {badge.label}
+        </Badge>
+      </div>
+    );
+  };
 
   return (
     <div className="space-y-6">
       <PageHeader
         title="Receipts"
-        description="Browse, preview, and manage all receipt files in your vault."
+        description="Browse, scan, inspect extracted fields, and manage receipt files in your vault."
         actions={
           <Link href="/upload">
             <Button
@@ -256,7 +482,7 @@ export function ReceiptsClient({
           <EmptyState
             icon={<ReceiptIcon className="h-5 w-5" />}
             title="Your receipt vault is empty"
-            description="Upload JPG, PNG, or PDF receipts to preview and manage them here."
+            description="Upload JPG, PNG, or PDF receipts to preview and scan them here."
             action={
               <Link href="/upload">
                 <Button
@@ -279,20 +505,31 @@ export function ReceiptsClient({
         </Card>
       )}
 
-      {/* Receipt Viewer Dialog */}
+      {/* Read-Only Receipt Detail & Preview Dialog */}
       <Dialog
         open={Boolean(viewerReceipt)}
-        onClose={() => setViewerReceipt(null)}
-        title={viewerReceipt?.file_name || 'Receipt preview'}
+        onClose={() => setViewerReceiptId(null)}
+        title={viewerReceipt?.merchant || viewerReceipt?.file_name || 'Receipt details'}
         description={
           viewerReceipt
-            ? `${formatFileSize(viewerReceipt.file_size)} · Uploaded ${formatDateTime(viewerReceipt.created_at)}`
+            ? `${viewerReceipt.file_name} · ${formatFileSize(viewerReceipt.file_size)} · Uploaded ${formatDateTime(viewerReceipt.created_at)}`
             : undefined
         }
-        maxWidthClassName="max-w-3xl"
+        maxWidthClassName="max-w-5xl"
         footer={
           viewerReceipt && (
             <>
+              {(viewerReceipt.status === 'uploaded' || viewerReceipt.status === 'failed') && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  isLoading={Boolean(scanningIds[viewerReceipt.id])}
+                  onClick={() => void handleScanReceipt(viewerReceipt)}
+                  leftIcon={<RotateCcw className="h-3.5 w-3.5" />}
+                >
+                  {viewerReceipt.status === 'failed' ? 'Retry scan' : 'Scan receipt'}
+                </Button>
+              )}
               {viewerReceipt.signedUrl && (
                 <a
                   href={viewerReceipt.signedUrl}
@@ -321,40 +558,272 @@ export function ReceiptsClient({
         }
       >
         {viewerReceipt && (
-          <div className="space-y-4">
-            <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--color-text-muted)]">
-              <ReceiptStatusBadge status={viewerReceipt.status} />
-              <span className="font-mono">
-                SHA-256: {viewerReceipt.file_hash.slice(0, 16)}…
-              </span>
-              {viewerReceipt.duplicate_of && (
-                <Badge variant="danger">Marked as duplicate upload</Badge>
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+            {/* Left: Original file preview */}
+            <div className="lg:col-span-6 space-y-3">
+              <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--color-text-muted)]">
+                <ReceiptStatusBadge status={viewerReceipt.status} />
+                {viewerReceipt.detected_language && (
+                  <Badge variant="neutral">
+                    Language: {viewerReceipt.detected_language}
+                  </Badge>
+                )}
+                {viewerReceipt.image_quality && (
+                  <Badge
+                    variant={
+                      viewerReceipt.image_quality === 'good'
+                        ? 'success'
+                        : viewerReceipt.image_quality === 'poor'
+                          ? 'warning'
+                          : 'danger'
+                    }
+                  >
+                    Quality: {viewerReceipt.image_quality}
+                  </Badge>
+                )}
+              </div>
+
+              {!viewerReceipt.signedUrl ? (
+                <ErrorState
+                  title="Preview unavailable"
+                  message="Could not generate a signed storage URL for this file."
+                />
+              ) : viewerReceipt.mime_type.startsWith('image/') ? (
+                <div className="flex items-center justify-center rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface-muted)] p-3 max-h-[60vh] overflow-auto">
+                  <Image
+                    src={viewerReceipt.signedUrl}
+                    alt={viewerReceipt.file_name}
+                    width={1200}
+                    height={900}
+                    unoptimized
+                    className="max-h-[55vh] w-auto h-auto rounded-[6px] object-contain"
+                  />
+                </div>
+              ) : (
+                <iframe
+                  src={viewerReceipt.signedUrl}
+                  title={viewerReceipt.file_name}
+                  className="h-[58vh] w-full rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface-muted)]"
+                />
               )}
+
+              <p className="text-[11px] font-mono text-[var(--color-text-muted)] break-all">
+                SHA-256: {viewerReceipt.file_hash}
+              </p>
             </div>
 
-            {!viewerReceipt.signedUrl ? (
-              <ErrorState
-                title="Preview unavailable"
-                message="Could not generate a signed storage URL for this file."
-              />
-            ) : viewerReceipt.mime_type.startsWith('image/') ? (
-              <div className="flex items-center justify-center rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface-muted)] p-3 max-h-[65vh] overflow-auto">
-                <Image
-                  src={viewerReceipt.signedUrl}
-                  alt={viewerReceipt.file_name}
-                  width={1200}
-                  height={900}
-                  unoptimized
-                  className="max-h-[60vh] w-auto h-auto rounded-[6px] object-contain"
-                />
+            {/* Right: Extracted fields, validation flags, duplicate link, line items */}
+            <div className="lg:col-span-6 space-y-5">
+              {viewerReceipt.status === 'failed' && viewerReceipt.extraction_error && (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2.5 rounded-[8px] border border-[#FECACA] bg-[#FEF2F2] p-3 text-xs text-[#991B1B]"
+                >
+                  <AlertCircle className="h-4 w-4 shrink-0 mt-0.5 text-[var(--color-danger)]" />
+                  <div>
+                    <p className="font-semibold">Extraction failed</p>
+                    <p className="mt-0.5">{viewerReceipt.extraction_error}</p>
+                  </div>
+                </div>
+              )}
+
+              {/* Duplicate link */}
+              {viewerReceipt.duplicate_of && (
+                <div className="flex items-center justify-between gap-3 rounded-[8px] border border-[#FECACA] bg-[#FEF2F2]/60 p-3 text-xs">
+                  <div className="flex items-start gap-2 min-w-0 text-[#991B1B]">
+                    <CopyCheck className="h-4 w-4 shrink-0 mt-0.5 text-[var(--color-danger)]" />
+                    <div className="min-w-0">
+                      <p className="font-semibold">Possible duplicate detected</p>
+                      <p className="mt-0.5 truncate">
+                        Matches{' '}
+                        <span className="font-medium">
+                          {viewerReceipt.duplicate_receipt?.merchant ||
+                            viewerReceipt.duplicate_receipt?.file_name ||
+                            viewerReceipt.duplicate_of}
+                        </span>
+                        {viewerReceipt.duplicate_receipt?.receipt_date
+                          ? ` (${formatShortDate(viewerReceipt.duplicate_receipt.receipt_date)})`
+                          : ''}
+                      </p>
+                    </div>
+                  </div>
+                  {receipts.some((r) => r.id === viewerReceipt.duplicate_of) && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() =>
+                        setViewerReceiptId(viewerReceipt.duplicate_of)
+                      }
+                    >
+                      Open original
+                    </Button>
+                  )}
+                </div>
+              )}
+
+              {/* Extracted fields (read-only) */}
+              <div className="space-y-2.5">
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--color-text-muted)]">
+                  Extracted fields
+                </h3>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {renderConfidenceRow(
+                    'Merchant',
+                    viewerReceipt.merchant ?? 'Not found',
+                    viewerReceipt.merchant,
+                    'merchant'
+                  )}
+                  {renderConfidenceRow(
+                    'Receipt date',
+                    viewerReceipt.receipt_date
+                      ? formatShortDate(viewerReceipt.receipt_date)
+                      : 'Not found',
+                    viewerReceipt.receipt_date,
+                    'receipt_date'
+                  )}
+                  {renderConfidenceRow(
+                    'Total amount',
+                    viewerReceipt.total_amount !== null
+                      ? formatCurrency(
+                          Number(viewerReceipt.total_amount),
+                          viewerReceipt.original_currency
+                        )
+                      : 'Not found',
+                    viewerReceipt.total_amount,
+                    'total_amount'
+                  )}
+                  {renderConfidenceRow(
+                    'Currency',
+                    viewerReceipt.original_currency ?? 'Not found',
+                    viewerReceipt.original_currency,
+                    'original_currency'
+                  )}
+                  {renderConfidenceRow(
+                    'Tax amount',
+                    viewerReceipt.tax_amount !== null
+                      ? formatCurrency(
+                          Number(viewerReceipt.tax_amount),
+                          viewerReceipt.original_currency
+                        )
+                      : 'Not found',
+                    viewerReceipt.tax_amount,
+                    'tax_amount'
+                  )}
+                  {renderConfidenceRow(
+                    'Category',
+                    viewerReceipt.category ?? 'Not found',
+                    viewerReceipt.category,
+                    'category'
+                  )}
+                </div>
               </div>
-            ) : (
-              <iframe
-                src={viewerReceipt.signedUrl}
-                title={viewerReceipt.file_name}
-                className="h-[65vh] w-full rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface-muted)]"
-              />
-            )}
+
+              {/* Validation flags */}
+              <div className="space-y-2">
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--color-text-muted)]">
+                  Validation flags
+                </h3>
+                {(() => {
+                  const summary = getFlagSummary(viewerReceipt.validation_flags);
+                  if (summary.total === 0) {
+                    return (
+                      <div className="rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface-muted)]/50 px-3 py-2.5 text-xs text-[var(--color-text-muted)]">
+                        {viewerReceipt.extracted_at
+                          ? 'No validation issues detected.'
+                          : 'Not scanned yet.'}
+                      </div>
+                    );
+                  }
+                  return (
+                    <ul className="space-y-2">
+                      {summary.list.map((flag, idx) => (
+                        <li
+                          key={`${flag.code}-${idx}`}
+                          className={cn(
+                            'flex items-start gap-2 rounded-[8px] border px-3 py-2 text-xs',
+                            flag.severity === 'error'
+                              ? 'border-[#FECACA] bg-[#FEF2F2]/70 text-[#991B1B]'
+                              : flag.severity === 'warning'
+                                ? 'border-[#FDE68A] bg-[#FFFBEB]/80 text-[#92400E]'
+                                : 'border-[var(--color-border)] bg-[var(--color-surface-muted)]/50 text-[var(--color-text-secondary)]'
+                          )}
+                        >
+                          {flag.severity === 'error' ? (
+                            <AlertCircle className="h-3.5 w-3.5 shrink-0 mt-0.5 text-[var(--color-danger)]" />
+                          ) : flag.severity === 'warning' ? (
+                            <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5 text-[var(--color-warning)]" />
+                          ) : (
+                            <Info className="h-3.5 w-3.5 shrink-0 mt-0.5 text-[var(--color-accent)]" />
+                          )}
+                          <span className="min-w-0 flex-1">{flag.message}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  );
+                })()}
+              </div>
+
+              {/* Line items table */}
+              <div className="space-y-2">
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--color-text-muted)]">
+                  Line items ({viewerReceipt.line_items?.length ?? 0})
+                </h3>
+                {!viewerReceipt.line_items || viewerReceipt.line_items.length === 0 ? (
+                  <div className="rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface-muted)]/50 px-3 py-2.5 text-xs text-[var(--color-text-muted)]">
+                    No line items extracted.
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto rounded-[8px] border border-[var(--color-border)]">
+                    <table className="w-full border-collapse text-left text-xs">
+                      <thead>
+                        <tr className="border-b border-[var(--color-border)] bg-[var(--color-surface-muted)]/70">
+                          <th className="px-3 py-2 font-semibold text-[var(--color-text-muted)]">
+                            Description
+                          </th>
+                          <th className="px-3 py-2 text-right font-semibold text-[var(--color-text-muted)]">
+                            Qty
+                          </th>
+                          <th className="px-3 py-2 text-right font-semibold text-[var(--color-text-muted)]">
+                            Unit
+                          </th>
+                          <th className="px-3 py-2 text-right font-semibold text-[var(--color-text-muted)]">
+                            Amount
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[var(--color-border)]">
+                        {viewerReceipt.line_items.map((item) => (
+                          <tr key={item.id}>
+                            <td className="px-3 py-2 text-[var(--color-text-primary)]">
+                              {item.description ?? '—'}
+                            </td>
+                            <td className="px-3 py-2 text-right tabular-nums text-[var(--color-text-secondary)]">
+                              {item.quantity !== null ? item.quantity : '—'}
+                            </td>
+                            <td className="px-3 py-2 text-right tabular-nums text-[var(--color-text-secondary)]">
+                              {item.unit_price !== null
+                                ? formatCurrency(
+                                    Number(item.unit_price),
+                                    viewerReceipt.original_currency
+                                  )
+                                : '—'}
+                            </td>
+                            <td className="px-3 py-2 text-right tabular-nums font-medium text-[var(--color-text-primary)]">
+                              {item.amount !== null
+                                ? formatCurrency(
+                                    Number(item.amount),
+                                    viewerReceipt.original_currency
+                                  )
+                                : '—'}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            </div>
           </div>
         )}
       </Dialog>

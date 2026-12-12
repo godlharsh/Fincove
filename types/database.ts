@@ -5,6 +5,26 @@ export type ReceiptStatus =
   | 'confirmed'
   | 'failed';
 
+export type ImageQuality = 'good' | 'poor' | 'unreadable';
+
+export type ValidationSeverity = 'error' | 'warning' | 'info';
+
+export interface ValidationFlag {
+  code: string;
+  severity: ValidationSeverity;
+  field: string | null;
+  message: string;
+}
+
+export interface FieldConfidence {
+  merchant: number;
+  receipt_date: number;
+  total_amount: number;
+  original_currency: number;
+  tax_amount: number;
+  category: number;
+}
+
 export type PolicyType =
   | 'total_limit'
   | 'meal_limit'
@@ -36,13 +56,18 @@ export interface Receipt {
   original_currency: string | null;
   tax_amount: number | null;
   category: string | null;
-  field_confidence: Record<string, number> | null;
-  validation_flags: Record<string, Json> | null;
+  field_confidence: FieldConfidence | null;
+  validation_flags: ValidationFlag[] | null;
   duplicate_of: string | null;
   converted_amount: number | null;
   target_currency: string | null;
   exchange_rate: number | null;
   rate_date: string | null;
+  extraction_error: string | null;
+  detected_language: string | null;
+  image_quality: ImageQuality | null;
+  extracted_at: string | null;
+  raw_extraction: Record<string, Json> | null;
   is_demo: boolean;
   created_at: string;
   updated_at: string;

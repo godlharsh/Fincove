@@ -14,6 +14,7 @@ import {
   Loader2,
   ArrowRight,
   Trash2,
+  Sparkles,
 } from 'lucide-react';
 import { PageHeader } from '@/components/ui/page-header';
 import { Button } from '@/components/ui/button';
@@ -23,14 +24,13 @@ import { useToast } from '@/components/ui/toast';
 import { createClient } from '@/lib/supabase/client';
 import { uploadToStorageWithProgress } from '@/lib/supabase/upload-with-progress';
 import { computeFileSha256 } from '@/lib/hash';
-import {
-  ACCEPTED_MIME_TYPES,
-  MAX_BATCH_FILES,
-} from '@/lib/constants';
+import { ACCEPTED_MIME_TYPES, MAX_BATCH_FILES } from '@/lib/constants';
 import { formatFileSize, sanitizeStorageFilename } from '@/lib/format';
 import { validateReceiptFile } from '@/lib/validation';
 import type { UploadItemStatus, UploadQueueItem } from '@/types';
 import { cn } from '@/lib/cn';
+
+const MAX_CONCURRENT_EXTRACTIONS = 2;
 
 interface RejectedFile {
   id: string;
@@ -45,7 +45,8 @@ const STATUS_BADGE: Record<
 > = {
   queued: { label: 'Queued', variant: 'neutral' },
   uploading: { label: 'Uploading', variant: 'teal' },
-  uploaded: { label: 'Uploaded', variant: 'success' },
+  scanning: { label: 'Scanning', variant: 'teal' },
+  ready_for_review: { label: 'Ready for review', variant: 'success' },
   failed: { label: 'Failed', variant: 'danger' },
   skipped: { label: 'Skipped', variant: 'warning' },
 };
@@ -58,14 +59,13 @@ export function UploadClient() {
   const [rejectedFiles, setRejectedFiles] = React.useState<RejectedFile[]>([]);
   const [isDragging, setIsDragging] = React.useState(false);
   const [isHashing, setIsHashing] = React.useState(false);
-  const [isUploadingBatch, setIsUploadingBatch] = React.useState(false);
+  const [isProcessingBatch, setIsProcessingBatch] = React.useState(false);
 
   const itemsRef = React.useRef<UploadQueueItem[]>(items);
   React.useEffect(() => {
     itemsRef.current = items;
   }, [items]);
 
-  // Revoke object URLs on unmount to avoid memory leaks
   React.useEffect(() => {
     return () => {
       for (const item of itemsRef.current) {
@@ -132,13 +132,14 @@ export function UploadClient() {
         status: 'queued',
         progress: 0,
         error: null,
+        uploadedReceiptId: null,
+        failedStage: null,
       }));
 
       setItems((prev) => [...prev, ...staged]);
       setIsHashing(true);
 
       try {
-        // Compute SHA-256 hashes in the browser before upload
         const hashedPairs = await Promise.all(
           staged.map(async (item) => ({
             localId: item.localId,
@@ -241,12 +242,14 @@ export function UploadClient() {
     []
   );
 
-  const uploadSingleItem = React.useCallback(
-    async (item: UploadQueueItem): Promise<boolean> => {
+  const uploadFileOnly = React.useCallback(
+    async (item: UploadQueueItem): Promise<string | null> => {
       const supabase = createClient();
 
-      // Generate a fresh receiptId on retry so storage path never collides
-      const receiptId = item.status === 'failed' ? crypto.randomUUID() : item.receiptId;
+      const receiptId =
+        item.status === 'failed' && item.failedStage === 'upload'
+          ? crypto.randomUUID()
+          : item.receiptId;
       const safeName = sanitizeStorageFilename(item.file.name);
 
       setItems((prev) =>
@@ -258,6 +261,7 @@ export function UploadClient() {
                 status: 'uploading',
                 progress: 0,
                 error: null,
+                failedStage: null,
               }
             : entry
         )
@@ -333,14 +337,21 @@ export function UploadClient() {
         setItems((prev) =>
           prev.map((entry) =>
             entry.localId === item.localId
-              ? { ...entry, status: 'uploaded', progress: 100, error: null }
+              ? {
+                  ...entry,
+                  progress: 100,
+                  status: 'scanning',
+                  uploadedReceiptId: receiptId,
+                  error: null,
+                  failedStage: null,
+                }
               : entry
           )
         );
-        return true;
+
+        return receiptId;
       } catch (err) {
         if (uploadedFilePath) {
-          // Clean up orphaned file in Storage if DB insert failed or aborted
           await supabase.storage.from('receipts').remove([uploadedFilePath]);
         }
 
@@ -350,7 +361,78 @@ export function UploadClient() {
         setItems((prev) =>
           prev.map((entry) =>
             entry.localId === item.localId
-              ? { ...entry, status: 'failed', progress: 0, error: message }
+              ? {
+                  ...entry,
+                  status: 'failed',
+                  progress: 0,
+                  error: message,
+                  failedStage: 'upload',
+                }
+              : entry
+          )
+        );
+        return null;
+      }
+    },
+    []
+  );
+
+  const extractUploadedItem = React.useCallback(
+    async (localId: string, receiptId: string): Promise<boolean> => {
+      setItems((prev) =>
+        prev.map((entry) =>
+          entry.localId === localId
+            ? {
+                ...entry,
+                status: 'scanning',
+                error: null,
+                failedStage: null,
+              }
+            : entry
+        )
+      );
+
+      try {
+        const response = await fetch(`/api/receipts/${receiptId}/extract`, {
+          method: 'POST',
+        });
+
+        const payload = (await response.json().catch(() => null)) as {
+          error?: string;
+        } | null;
+
+        if (!response.ok) {
+          throw new Error(payload?.error || 'AI extraction failed. Please retry.');
+        }
+
+        setItems((prev) =>
+          prev.map((entry) =>
+            entry.localId === localId
+              ? {
+                  ...entry,
+                  status: 'ready_for_review',
+                  error: null,
+                  failedStage: null,
+                }
+              : entry
+          )
+        );
+        return true;
+      } catch (err) {
+        const message =
+          err instanceof Error
+            ? err.message
+            : 'Receipt extraction failed. Please retry.';
+
+        setItems((prev) =>
+          prev.map((entry) =>
+            entry.localId === localId
+              ? {
+                  ...entry,
+                  status: 'failed',
+                  error: message,
+                  failedStage: 'extract',
+                }
               : entry
           )
         );
@@ -360,44 +442,81 @@ export function UploadClient() {
     []
   );
 
+  const handleRetryItem = React.useCallback(
+    async (item: UploadQueueItem) => {
+      if (item.uploadedReceiptId && item.failedStage === 'extract') {
+        await extractUploadedItem(item.localId, item.uploadedReceiptId);
+        return;
+      }
+      const receiptId = await uploadFileOnly(item);
+      if (receiptId) {
+        await extractUploadedItem(item.localId, receiptId);
+      }
+    },
+    [extractUploadedItem, uploadFileOnly]
+  );
+
   const handleUploadAll = async () => {
     const readyItems = items.filter(
-      (item) =>
-        item.status === 'queued' && item.duplicateChoice !== 'pending'
+      (item) => item.status === 'queued' && item.duplicateChoice !== 'pending'
     );
 
     if (readyItems.length === 0) return;
 
-    setIsUploadingBatch(true);
-    let succeeded = 0;
-    let failed = 0;
+    setIsProcessingBatch(true);
 
-    // Upload sequentially/small concurrency so individual failures never block others
+    let uploadFailures = 0;
+    const extractionQueue: Array<{ localId: string; receiptId: string }> = [];
+
+    // 1. Upload files to private Storage and insert DB rows
     for (const item of readyItems) {
-      const ok = await uploadSingleItem(item);
-      if (ok) succeeded += 1;
-      else failed += 1;
+      const receiptId = await uploadFileOnly(item);
+      if (receiptId) {
+        extractionQueue.push({ localId: item.localId, receiptId });
+      } else {
+        uploadFailures += 1;
+      }
     }
 
-    setIsUploadingBatch(false);
+    // 2. Automatically scan uploaded receipts with max concurrency of 2
+    let extractSucceeded = 0;
+    let extractFailures = 0;
+    let cursor = 0;
 
-    if (succeeded > 0 && failed === 0) {
+    const runWorker = async () => {
+      while (cursor < extractionQueue.length) {
+        const index = cursor;
+        cursor += 1;
+        const job = extractionQueue[index];
+        const ok = await extractUploadedItem(job.localId, job.receiptId);
+        if (ok) extractSucceeded += 1;
+        else extractFailures += 1;
+      }
+    };
+
+    const workerCount = Math.min(MAX_CONCURRENT_EXTRACTIONS, extractionQueue.length);
+    await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+
+    setIsProcessingBatch(false);
+
+    const totalFailures = uploadFailures + extractFailures;
+    if (extractSucceeded > 0 && totalFailures === 0) {
       toast({
         variant: 'success',
-        title: `${succeeded} receipt${succeeded > 1 ? 's' : ''} uploaded`,
-        description: 'Stored securely and added to your receipt vault.',
+        title: `${extractSucceeded} receipt${extractSucceeded > 1 ? 's' : ''} ready for review`,
+        description: 'Uploaded and scanned with AI extraction.',
       });
-    } else if (succeeded > 0 && failed > 0) {
+    } else if (extractSucceeded > 0 && totalFailures > 0) {
       toast({
         variant: 'warning',
         title: 'Batch completed with errors',
-        description: `${succeeded} uploaded, ${failed} failed. Retry failed files below.`,
+        description: `${extractSucceeded} ready for review, ${totalFailures} failed. Retry failed items below.`,
       });
-    } else if (failed > 0) {
+    } else if (totalFailures > 0) {
       toast({
         variant: 'error',
-        title: 'Upload failed',
-        description: `${failed} file${failed > 1 ? 's' : ''} failed to upload. You can retry individually.`,
+        title: 'Processing failed',
+        description: `${totalFailures} receipt${totalFailures > 1 ? 's' : ''} failed. Retry individually below.`,
       });
     }
   };
@@ -432,14 +551,15 @@ export function UploadClient() {
     setItems((prev) => {
       for (const item of prev) {
         if (
-          (item.status === 'uploaded' || item.status === 'skipped') &&
+          (item.status === 'ready_for_review' || item.status === 'skipped') &&
           item.previewUrl
         ) {
           URL.revokeObjectURL(item.previewUrl);
         }
       }
       return prev.filter(
-        (item) => item.status !== 'uploaded' && item.status !== 'skipped'
+        (item) =>
+          item.status !== 'ready_for_review' && item.status !== 'skipped'
       );
     });
   };
@@ -459,24 +579,24 @@ export function UploadClient() {
   const readyToUploadCount = items.filter(
     (i) => i.status === 'queued' && i.duplicateChoice !== 'pending'
   ).length;
-  const uploadedCount = items.filter((i) => i.status === 'uploaded').length;
+  const savedCount = items.filter((i) => i.uploadedReceiptId !== null).length;
   const completedOrSkippedCount = items.filter(
-    (i) => i.status === 'uploaded' || i.status === 'skipped'
+    (i) => i.status === 'ready_for_review' || i.status === 'skipped'
   ).length;
 
   return (
     <div className="space-y-6">
       <PageHeader
         title="Upload receipts"
-        description="Add JPG, PNG, or PDF receipts (up to 10 MB per file, 20 files per batch)."
+        description="Add JPG, PNG, or PDF receipts (up to 10 MB per file, 20 files per batch). Uploaded files are automatically scanned."
         actions={
-          uploadedCount > 0 ? (
+          savedCount > 0 ? (
             <Link href="/receipts">
               <Button
                 variant="outline"
                 rightIcon={<ArrowRight className="h-4 w-4" />}
               >
-                View receipts ({uploadedCount})
+                View receipts ({savedCount})
               </Button>
             </Link>
           ) : undefined
@@ -547,7 +667,7 @@ export function UploadClient() {
               : 'Drop receipt files here, or click to browse'}
           </p>
           <p className="mt-1.5 text-xs text-[var(--color-text-muted)] max-w-md">
-            Supports JPG, PNG, and PDF up to 10 MB each. Duplicate files are detected automatically via SHA-256 before uploading.
+            Supports JPG, PNG, and PDF up to 10 MB each. Duplicate hashes are detected before upload, and extracted fields are validated automatically.
           </p>
 
           <div className="mt-5">
@@ -626,7 +746,7 @@ export function UploadClient() {
                   variant="ghost"
                   size="sm"
                   onClick={handleClearCompleted}
-                  disabled={isUploadingBatch}
+                  disabled={isProcessingBatch}
                 >
                   Clear completed
                 </Button>
@@ -634,13 +754,13 @@ export function UploadClient() {
               <Button
                 variant="primary"
                 onClick={() => void handleUploadAll()}
-                isLoading={isUploadingBatch}
+                isLoading={isProcessingBatch}
                 disabled={readyToUploadCount === 0 || isHashing}
                 leftIcon={<UploadCloud className="h-4 w-4" />}
               >
                 {readyToUploadCount > 0
-                  ? `Upload ${readyToUploadCount} ready file${readyToUploadCount > 1 ? 's' : ''}`
-                  : 'Upload ready files'}
+                  ? `Upload & scan ${readyToUploadCount} file${readyToUploadCount > 1 ? 's' : ''}`
+                  : 'Upload & scan'}
               </Button>
             </div>
           </div>
@@ -658,14 +778,17 @@ export function UploadClient() {
           <div className="grid grid-cols-1 gap-3">
             {items.map((item) => {
               const badge = STATUS_BADGE[item.status];
-              const isPdf = item.file.type === 'application/pdf' || item.file.name.toLowerCase().endsWith('.pdf');
+              const isPdf =
+                item.file.type === 'application/pdf' ||
+                item.file.name.toLowerCase().endsWith('.pdf');
+              const isInFlight =
+                item.status === 'uploading' || item.status === 'scanning';
 
               return (
                 <Card key={item.localId} className="overflow-hidden">
                   <CardContent className="p-4">
                     <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                       <div className="flex items-center gap-3.5 min-w-0">
-                        {/* Thumbnail */}
                         <div className="h-14 w-14 shrink-0 overflow-hidden rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface-muted)] flex items-center justify-center">
                           {item.previewUrl ? (
                             <Image
@@ -691,7 +814,12 @@ export function UploadClient() {
                             <p className="truncate text-sm font-medium text-[var(--color-text-primary)] max-w-[240px] sm:max-w-md">
                               {item.file.name}
                             </p>
-                            <Badge variant={badge.variant}>{badge.label}</Badge>
+                            <Badge variant={badge.variant}>
+                              {item.status === 'scanning' && (
+                                <Sparkles className="h-3 w-3 animate-pulse" />
+                              )}
+                              {badge.label}
+                            </Badge>
                           </div>
                           <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--color-text-muted)] tabular-nums">
                             <span>{formatFileSize(item.file.size)}</span>
@@ -706,26 +834,28 @@ export function UploadClient() {
                         </div>
                       </div>
 
-                      {/* Actions */}
                       <div className="flex items-center gap-2 self-end sm:self-center shrink-0">
                         {item.status === 'failed' && (
                           <Button
                             variant="outline"
                             size="sm"
-                            onClick={() => void uploadSingleItem(item)}
-                            disabled={isUploadingBatch}
+                            onClick={() => void handleRetryItem(item)}
+                            disabled={isProcessingBatch}
                             leftIcon={<RotateCcw className="h-3.5 w-3.5" />}
                           >
                             Retry
                           </Button>
                         )}
-                        {item.status === 'uploaded' && (
-                          <span className="inline-flex items-center gap-1 text-xs font-medium text-[var(--color-success)]">
+                        {item.status === 'ready_for_review' && (
+                          <Link
+                            href="/receipts"
+                            className="inline-flex items-center gap-1 text-xs font-medium text-[var(--color-success)] hover:underline"
+                          >
                             <CheckCircle2 className="h-4 w-4" />
-                            Saved
-                          </span>
+                            Review in Receipts
+                          </Link>
                         )}
-                        {item.status !== 'uploading' && (
+                        {!isInFlight && (
                           <button
                             type="button"
                             onClick={() => handleRemoveItem(item.localId)}
@@ -738,14 +868,21 @@ export function UploadClient() {
                       </div>
                     </div>
 
-                    {/* Real upload progress bar */}
-                    {(item.status === 'uploading' || item.status === 'uploaded') && (
+                    {/* Real upload progress & scanning indicator */}
+                    {(item.status === 'uploading' ||
+                      item.status === 'scanning' ||
+                      item.status === 'ready_for_review') && (
                       <div className="mt-3 space-y-1">
                         <div className="flex items-center justify-between text-[11px] text-[var(--color-text-muted)] tabular-nums">
-                          <span>
-                            {item.status === 'uploaded'
-                              ? 'Upload complete'
-                              : 'Uploading to private storage…'}
+                          <span className="inline-flex items-center gap-1.5">
+                            {item.status === 'scanning' && (
+                              <Loader2 className="h-3 w-3 animate-spin text-[var(--color-accent)]" />
+                            )}
+                            {item.status === 'ready_for_review'
+                              ? 'Upload & AI scan complete'
+                              : item.status === 'scanning'
+                                ? 'Scanning receipt with AI extraction…'
+                                : 'Uploading to private storage…'}
                           </span>
                           <span>{item.progress}%</span>
                         </div>
@@ -753,7 +890,7 @@ export function UploadClient() {
                           <div
                             className={cn(
                               'h-full rounded-full transition-all duration-150',
-                              item.status === 'uploaded'
+                              item.status === 'ready_for_review'
                                 ? 'bg-[var(--color-success)]'
                                 : 'bg-[var(--color-accent-bright)]'
                             )}
@@ -804,7 +941,7 @@ export function UploadClient() {
                         </div>
                       )}
 
-                    {/* Upload error detail */}
+                    {/* Upload or extraction error detail */}
                     {item.status === 'failed' && item.error && (
                       <div
                         role="alert"

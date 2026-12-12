@@ -4,7 +4,19 @@ import {
   ACCEPTED_MIME_TYPES,
   MAX_FILE_SIZE_BYTES,
   SUPPORTED_CURRENCY_CODES,
-} from './constants';
+} from '../constants';
+
+export const RECEIPT_CATEGORIES = [
+  'Travel',
+  'Meals',
+  'Software',
+  'Supplies',
+  'Utilities',
+  'Accommodation',
+  'Entertainment',
+  'Health',
+  'Other',
+] as const;
 
 export const loginSchema = z.object({
   email: z.string().trim().email('Enter a valid email address.'),
@@ -53,6 +65,53 @@ export const dateRangeSchema = z.enum(['7d', '30d', '90d', 'all']);
 export const receiptIdSchema = z.object({
   id: z.string().uuid('Invalid receipt ID.'),
 });
+
+export const extractionLineItemSchema = z.object({
+  description: z.string().trim().nullable(),
+  quantity: z.number().finite().nullable(),
+  unit_price: z.number().finite().nullable(),
+  amount: z.number().finite().nullable(),
+});
+
+export const extractionFieldConfidenceSchema = z.object({
+  merchant: z.number().finite().min(0).max(1),
+  receipt_date: z.number().finite().min(0).max(1),
+  total_amount: z.number().finite().min(0).max(1),
+  original_currency: z.number().finite().min(0).max(1),
+  tax_amount: z.number().finite().min(0).max(1),
+  category: z.number().finite().min(0).max(1),
+});
+
+export const extractionResultSchema = z.object({
+  merchant: z
+    .string()
+    .trim()
+    .transform((v) => (v.length > 0 ? v : null))
+    .nullable(),
+  receipt_date: z
+    .string()
+    .trim()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, 'receipt_date must be YYYY-MM-DD or null')
+    .nullable(),
+  original_currency: z
+    .string()
+    .trim()
+    .transform((v) => (v.length > 0 ? v.toUpperCase() : null))
+    .nullable(),
+  total_amount: z.number().finite().nullable(),
+  tax_amount: z.number().finite().nullable(),
+  category: z.enum(RECEIPT_CATEGORIES).nullable(),
+  detected_language: z
+    .string()
+    .trim()
+    .transform((v) => (v.length > 0 ? v : null))
+    .nullable(),
+  image_quality: z.enum(['good', 'poor', 'unreadable']),
+  line_items: z.array(extractionLineItemSchema),
+  field_confidence: extractionFieldConfidenceSchema,
+});
+
+export type ExtractionResult = z.infer<typeof extractionResultSchema>;
 
 export function validateReceiptFile(file: {
   name: string;

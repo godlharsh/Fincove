@@ -174,6 +174,19 @@ export function DashboardClient({
   const attentionCount =
     metrics.needsReviewCount + metrics.possibleDuplicatesCount;
 
+  const formattedSpendSummary = React.useMemo(() => {
+    if (metrics.spendByCurrency.length === 0) return null;
+    return metrics.spendByCurrency
+      .map((entry) => {
+        const formattedNumber = new Intl.NumberFormat('en-IN', {
+          minimumFractionDigits: entry.currency === 'JPY' ? 0 : 2,
+          maximumFractionDigits: entry.currency === 'JPY' ? 0 : 2,
+        }).format(entry.amount);
+        return `${entry.currency} ${formattedNumber}`;
+      })
+      .join(' · ');
+  }, [metrics.spendByCurrency]);
+
   return (
     <div className="space-y-6">
       <PageHeader
@@ -220,28 +233,24 @@ export function DashboardClient({
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
             <StatCard
               label="Total Spend"
-              value={
-                metrics.totalSpend === null
-                  ? 'No data yet'
-                  : formatCurrency(metrics.totalSpend, metrics.currency)
-              }
-              muted={metrics.totalSpend === null}
+              value={formattedSpendSummary ?? 'No data yet'}
+              muted={formattedSpendSummary === null}
               icon={<Wallet className="h-4 w-4" />}
               sublabel={
-                metrics.totalSpend === null
+                formattedSpendSummary === null
                   ? 'Awaiting receipt extraction'
-                  : `Across ${metrics.receiptsProcessedCount} extracted receipt(s)`
+                  : `Grouped by original currency (${metrics.spendByCurrency.length})`
               }
             />
 
             <StatCard
               label="Receipts Processed"
-              value={metrics.receiptsCount}
+              value={metrics.receiptsProcessedCount}
               icon={<FileCheck2 className="h-4 w-4" />}
               sublabel={
                 metrics.receiptsCount === 0
                   ? 'No receipts uploaded in range'
-                  : `${metrics.receiptsProcessedCount} extracted · ${metrics.receiptsCount} uploaded`
+                  : `${metrics.receiptsCount} uploaded in range`
               }
             />
 

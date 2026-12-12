@@ -1,13 +1,26 @@
-import type { Receipt, ReceiptStatus } from './database';
+import type { Receipt, ReceiptLineItem, ReceiptStatus } from './database';
 
 export type DateRangeKey = '7d' | '30d' | '90d' | 'all';
 
 export interface ReceiptWithUrl extends Receipt {
   signedUrl: string | null;
+  line_items?: ReceiptLineItem[];
+  duplicate_receipt?: {
+    id: string;
+    file_name: string;
+    merchant: string | null;
+    receipt_date: string | null;
+  } | null;
+}
+
+export interface CurrencySpendTotal {
+  currency: string;
+  amount: number;
+  count: number;
 }
 
 export interface DashboardMetrics {
-  totalSpend: number | null;
+  spendByCurrency: CurrencySpendTotal[];
   currency: string;
   receiptsCount: number;
   receiptsProcessedCount: number;
@@ -26,7 +39,13 @@ export interface DashboardMetrics {
   recentReceipts: Receipt[];
 }
 
-export type UploadItemStatus = 'queued' | 'uploading' | 'uploaded' | 'failed' | 'skipped';
+export type UploadItemStatus =
+  | 'queued'
+  | 'uploading'
+  | 'scanning'
+  | 'ready_for_review'
+  | 'failed'
+  | 'skipped';
 
 export interface UploadQueueItem {
   localId: string;
@@ -40,6 +59,8 @@ export interface UploadQueueItem {
   status: UploadItemStatus;
   progress: number;
   error: string | null;
+  uploadedReceiptId: string | null;
+  failedStage: 'upload' | 'extract' | null;
 }
 
 export const RECEIPT_STATUS_LABELS: Record<ReceiptStatus, string> = {
