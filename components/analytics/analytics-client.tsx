@@ -2,6 +2,7 @@
 
 import * as React from 'react';
 import Link from 'next/link';
+import dynamic from 'next/dynamic';
 import { useRouter } from 'next/navigation';
 import {
   Wallet,
@@ -22,11 +23,30 @@ import { Button } from '@/components/ui/button';
 import { EmptyState } from '@/components/ui/empty-state';
 import { ErrorState } from '@/components/ui/error-state';
 import { Skeleton } from '@/components/ui/skeleton';
-import {
-  SpendingByCategoryChart,
-  SpendingOverTimeChart,
-  TopMerchantsChart,
-} from '@/components/dashboard/charts';
+
+const SpendingOverTimeChart = dynamic(
+  () =>
+    import('@/components/dashboard/charts').then(
+      (mod) => mod.SpendingOverTimeChart
+    ),
+  { ssr: false, loading: () => <Skeleton className="h-[340px] w-full" /> }
+);
+
+const SpendingByCategoryChart = dynamic(
+  () =>
+    import('@/components/dashboard/charts').then(
+      (mod) => mod.SpendingByCategoryChart
+    ),
+  { ssr: false, loading: () => <Skeleton className="h-[340px] w-full" /> }
+);
+
+const TopMerchantsChart = dynamic(
+  () =>
+    import('@/components/dashboard/charts').then(
+      (mod) => mod.TopMerchantsChart
+    ),
+  { ssr: false, loading: () => <Skeleton className="h-[320px] w-full" /> }
+);
 import {
   getDateRangeLabel,
   getSpendingSummary,

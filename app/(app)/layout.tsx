@@ -2,9 +2,9 @@ import * as React from 'react';
 import { redirect } from 'next/navigation';
 import { AppShell } from '@/components/layout/app-shell';
 import { isSupabaseConfigured } from '@/lib/supabase/env';
-import { getAuthenticatedUserContext } from '@/lib/supabase/user-context';
-import { createClient } from '@/lib/supabase/server';
+import { getAppLayoutContext } from '@/lib/supabase/user-context';
 import { Skeleton } from '@/components/ui/skeleton';
+import { withPerfLog } from '@/lib/perf';
 
 export const dynamic = 'force-dynamic';
 
@@ -17,17 +17,10 @@ export default async function AppLayout({
     redirect('/login?error=config');
   }
 
-  const ctx = await getAuthenticatedUserContext();
+  const ctx = await withPerfLog('layout.total', () => getAppLayoutContext());
   if (!ctx) {
     redirect('/login');
   }
-
-  const supabase = await createClient();
-  const { count } = await supabase
-    .from('receipts')
-    .select('id', { count: 'exact', head: true })
-    .eq('user_id', ctx.user.id)
-    .eq('status', 'needs_review');
 
   return (
     <React.Suspense
@@ -47,7 +40,7 @@ export default async function AppLayout({
         displayName={ctx.settings.display_name || 'User'}
         email={ctx.user.email || ''}
         defaultCurrency={ctx.settings.default_currency || 'INR'}
-        needsReviewCount={count ?? 0}
+        needsReviewCount={ctx.needsReviewCount}
       >
         {children}
       </AppShell>

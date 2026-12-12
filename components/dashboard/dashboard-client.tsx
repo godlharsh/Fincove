@@ -2,6 +2,7 @@
 
 import * as React from 'react';
 import Link from 'next/link';
+import dynamic from 'next/dynamic';
 import {
   Wallet,
   FileCheck2,
@@ -24,10 +25,22 @@ import { EmptyState } from '@/components/ui/empty-state';
 import { ErrorState } from '@/components/ui/error-state';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Badge } from '@/components/ui/badge';
-import {
-  SpendingByCategoryChart,
-  SpendingOverTimeChart,
-} from '@/components/dashboard/charts';
+
+const SpendingOverTimeChart = dynamic(
+  () =>
+    import('@/components/dashboard/charts').then(
+      (mod) => mod.SpendingOverTimeChart
+    ),
+  { ssr: false, loading: () => <Skeleton className="h-[340px] w-full" /> }
+);
+
+const SpendingByCategoryChart = dynamic(
+  () =>
+    import('@/components/dashboard/charts').then(
+      (mod) => mod.SpendingByCategoryChart
+    ),
+  { ssr: false, loading: () => <Skeleton className="h-[340px] w-full" /> }
+);
 import { buildDashboardMetrics } from '@/lib/dashboard';
 import { getDateRangeLabel, partitionReceipts } from '@/lib/analytics';
 import { formatCurrency, formatShortDate, getGreeting } from '@/lib/format';

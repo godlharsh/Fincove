@@ -10,6 +10,10 @@ import {
   type BalancesComputation,
   type SplitGroupWithShares,
 } from './math';
+import {
+  RECEIPT_LIST_COLUMNS,
+  normalizeReceiptListRows,
+} from '@/lib/supabase/receipts-loader';
 
 export interface SplitsWorkspaceData {
   members: Member[];
@@ -123,9 +127,11 @@ export async function loadUserSplitsWorkspace(
   supabase: SupabaseClient,
   userId: string,
   targetCurrency: string,
-  options?: { autoEnsureSelfName?: string }
+  options?: { autoEnsureSelfName?: string; preloadedReceipts?: Receipt[] }
 ): Promise<{ data: SplitsWorkspaceData | null; error: string | null }> {
   let members: Member[] = [];
+  let membersLoaded = false;
+
   if (options?.autoEnsureSelfName !== undefined) {
     const ensured = await ensureSelfMember(
       supabase,
@@ -136,20 +142,18 @@ export async function loadUserSplitsWorkspace(
       return { data: null, error: ensured.error };
     }
     members = ensured.members;
-  } else {
-    const { data: memberRows, error: memberErr } = await supabase
-      .from('members')
-      .select('*')
-      .eq('user_id', userId)
-      .order('is_self', { ascending: false })
-      .order('created_at', { ascending: true });
-    if (memberErr) {
-      return { data: null, error: memberErr.message };
-    }
-    members = (memberRows ?? []) as Member[];
+    membersLoaded = true;
   }
 
-  const [groupsRes, sharesRes, receiptsRes] = await Promise.all([
+  const [membersRes, groupsRes, sharesRes, receiptsRes] = await Promise.all([
+    membersLoaded
+      ? Promise.resolve({ data: members, error: null })
+      : supabase
+          .from('members')
+          .select('*')
+          .eq('user_id', userId)
+          .order('is_self', { ascending: false })
+          .order('created_at', { ascending: true }),
     supabase
       .from('split_groups')
       .select('*')
@@ -160,14 +164,17 @@ export async function loadUserSplitsWorkspace(
       .select('*')
       .eq('user_id', userId)
       .order('created_at', { ascending: true }),
-    supabase
-      .from('receipts')
-      .select('*')
-      .eq('user_id', userId)
-      .order('receipt_date', { ascending: false, nullsFirst: false }),
+    options?.preloadedReceipts !== undefined
+      ? Promise.resolve({ data: options.preloadedReceipts, error: null })
+      : supabase
+          .from('receipts')
+          .select(RECEIPT_LIST_COLUMNS)
+          .eq('user_id', userId)
+          .order('receipt_date', { ascending: false, nullsFirst: false }),
   ]);
 
   const errMsg =
+    membersRes.error?.message ||
     groupsRes.error?.message ||
     sharesRes.error?.message ||
     receiptsRes.error?.message ||
@@ -177,9 +184,17 @@ export async function loadUserSplitsWorkspace(
     return { data: null, error: errMsg };
   }
 
+  if (!membersLoaded) {
+    members = (membersRes.data ?? []) as Member[];
+  }
   const groups = (groupsRes.data ?? []) as SplitGroup[];
   const allShares = (sharesRes.data ?? []) as SplitShare[];
-  const receipts = (receiptsRes.data ?? []) as Receipt[];
+  const receipts =
+    options?.preloadedReceipts !== undefined
+      ? options.preloadedReceipts
+      : normalizeReceiptListRows(
+          receiptsRes.data as Array<Omit<Receipt, 'raw_extraction'>> | null
+        );
 
   const sharesByGroup = new Map<string, SplitShare[]>();
   for (const s of allShares) {
@@ -209,6 +224,55 @@ export async function loadUserSplitsWorkspace(
       computation,
     },
     error: null,
+  };
+}
+
+/**
+ * Lightweight split loader for a single receipt on the Review screen.
+ * Avoids scanning all user receipts and unrelated splits.
+ */
+export async function loadReceiptSplitForReview(
+  supabase: SupabaseClient,
+  userId: string,
+  receiptId: string
+): Promise<{
+  members: Member[];
+  split: SplitGroupWithShares | null;
+}> {
+  const [membersRes, groupRes] = await Promise.all([
+    supabase
+      .from('members')
+      .select('*')
+      .eq('user_id', userId)
+      .order('is_self', { ascending: false })
+      .order('created_at', { ascending: true }),
+    supabase
+      .from('split_groups')
+      .select('*')
+      .eq('user_id', userId)
+      .eq('receipt_id', receiptId)
+      .maybeSingle<SplitGroup>(),
+  ]);
+
+  const members = (membersRes.data ?? []) as Member[];
+  const group = groupRes.data ?? null;
+  if (!group) {
+    return { members, split: null };
+  }
+
+  const { data: shareRows } = await supabase
+    .from('split_shares')
+    .select('*')
+    .eq('user_id', userId)
+    .eq('split_group_id', group.id)
+    .order('created_at', { ascending: true });
+
+  return {
+    members,
+    split: {
+      ...group,
+      shares: (shareRows ?? []) as SplitShare[],
+    },
   };
 }
 

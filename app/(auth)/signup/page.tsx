@@ -2,18 +2,15 @@
 
 import * as React from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
 import { AlertCircle, CheckCircle2, ArrowRight } from 'lucide-react';
 import { AuthShell } from '@/components/auth/auth-shell';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { createClient } from '@/lib/supabase/client';
 import { signupSchema } from '@/lib/validation';
-import { formatAuthError } from '@/lib/auth-errors';
+import { formatAuthError, isNextRedirectError } from '@/lib/auth-errors';
+import { signupAction } from '@/app/(auth)/actions';
 
 export default function SignupPage() {
-  const router = useRouter();
-
   const [displayName, setDisplayName] = React.useState('');
   const [email, setEmail] = React.useState('');
   const [password, setPassword] = React.useState('');
@@ -23,12 +20,28 @@ export default function SignupPage() {
     password?: string;
   }>({});
   const [formError, setFormError] = React.useState<string | null>(null);
+  const [emailExists, setEmailExists] = React.useState(false);
   const [confirmationMessage, setConfirmationMessage] = React.useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = React.useState(false);
+  const submittingRef = React.useRef(false);
+
+  React.useEffect(() => {
+    const onPageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) {
+        submittingRef.current = false;
+        setIsSubmitting(false);
+      }
+    };
+    window.addEventListener('pageshow', onPageShow);
+    return () => window.removeEventListener('pageshow', onPageShow);
+  }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submittingRef.current || isSubmitting) return;
+
     setFormError(null);
+    setEmailExists(false);
     setConfirmationMessage(null);
     setFieldErrors({});
 
@@ -48,44 +61,31 @@ export default function SignupPage() {
       return;
     }
 
+    submittingRef.current = true;
     setIsSubmitting(true);
     try {
-      const supabase = createClient();
-      const { data, error } = await supabase.auth.signUp({
-        email: parsed.data.email,
-        password: parsed.data.password,
-        options: {
-          data: {
-            display_name: parsed.data.displayName,
-          },
-        },
-      });
+      const result = await signupAction(parsed.data);
 
-      if (error) {
-        setFormError(formatAuthError(error));
+      if (result?.error) {
+        setFormError(result.error);
+        setEmailExists(Boolean(result.emailExists));
+        submittingRef.current = false;
+        setIsSubmitting(false);
         return;
       }
 
-      if (data.session && data.user) {
-        await supabase.from('user_settings').upsert(
-          {
-            user_id: data.user.id,
-            display_name: parsed.data.displayName,
-            default_currency: 'INR',
-          },
-          { onConflict: 'user_id' }
-        );
-        router.push('/');
-        router.refresh();
-        return;
+      if (result?.confirmationMessage) {
+        setConfirmationMessage(result.confirmationMessage);
+        submittingRef.current = false;
+        setIsSubmitting(false);
       }
-
-      setConfirmationMessage(
-        'Account created. Check your inbox for a confirmation link before signing in.'
-      );
+      // On success, signupAction signs out the auto-created session and redirects to /login?signup=success&email=...
     } catch (err) {
+      if (isNextRedirectError(err)) {
+        throw err;
+      }
       setFormError(formatAuthError(err));
-    } finally {
+      submittingRef.current = false;
       setIsSubmitting(false);
     }
   };
@@ -102,7 +102,19 @@ export default function SignupPage() {
             className="flex items-start gap-2.5 rounded-[8px] border border-[#FECACA] bg-[#FEF2F2] px-3.5 py-3 text-xs text-[#991B1B]"
           >
             <AlertCircle className="h-4 w-4 shrink-0 mt-0.5 text-[var(--color-danger)]" />
-            <span>{formError}</span>
+            <div className="space-y-1">
+              <p>{formError}</p>
+              {emailExists && (
+                <p>
+                  <Link
+                    href={`/login?email=${encodeURIComponent(email.trim())}`}
+                    className="font-semibold text-[#991B1B] underline underline-offset-4 hover:text-[#7F1D1D]"
+                  >
+                    Sign in with this email
+                  </Link>
+                </p>
+              )}
+            </div>
           </div>
         )}
 

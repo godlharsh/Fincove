@@ -4,6 +4,10 @@ import { createClient } from '@/lib/supabase/server';
 import { evaluateUserPolicies, loadUserPolicies } from '@/lib/policies';
 import { loadUserSplitsWorkspace } from '@/lib/splits';
 import {
+  RECEIPT_LIST_COLUMNS,
+  normalizeReceiptListRows,
+} from '@/lib/supabase/receipts-loader';
+import {
   AssistantError,
   checkAssistantRateLimit,
   runAssistantTurn,
@@ -70,7 +74,7 @@ export async function POST(request: Request) {
         .maybeSingle(),
       supabase
         .from('receipts')
-        .select('*')
+        .select(RECEIPT_LIST_COLUMNS)
         .eq('user_id', user.id)
         .order('receipt_date', { ascending: false, nullsFirst: false }),
       loadUserPolicies(supabase, user.id),
@@ -93,10 +97,14 @@ export async function POST(request: Request) {
     )
       .trim()
       .toUpperCase();
-    const receipts = (receiptsRes.data ?? []) as Receipt[];
+    const receipts = normalizeReceiptListRows(
+      receiptsRes.data as Array<Omit<Receipt, 'raw_extraction'>> | null
+    );
     const [evaluation, splitsRes] = await Promise.all([
       evaluateUserPolicies(supabase, receipts, policiesRes.policies),
-      loadUserSplitsWorkspace(supabase, user.id, targetCurrency),
+      loadUserSplitsWorkspace(supabase, user.id, targetCurrency, {
+        preloadedReceipts: receipts,
+      }),
     ]);
 
     const result = await runAssistantTurn({

@@ -1,36 +1,75 @@
+import * as React from 'react';
 import { redirect } from 'next/navigation';
 import { createClient } from '@/lib/supabase/server';
-import { getAuthenticatedUserContext } from '@/lib/supabase/user-context';
+import { getAppLayoutContext } from '@/lib/supabase/user-context';
 import { ReceiptsClient } from '@/components/receipts/receipts-client';
 import { loadUserReceiptsWithDetails } from '@/lib/supabase/receipts-loader';
 import { evaluateUserPolicies, loadUserPolicies } from '@/lib/policies';
 import { loadUserSplitsWorkspace } from '@/lib/splits';
+import { withPerfLog } from '@/lib/perf';
+import { Skeleton } from '@/components/ui/skeleton';
 
 export const dynamic = 'force-dynamic';
 
-export default async function ReceiptsPage() {
-  const ctx = await getAuthenticatedUserContext();
-  if (!ctx) {
-    redirect('/login');
-  }
+function ReceiptsLoadingSkeleton() {
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+        <div className="space-y-2">
+          <Skeleton className="h-7 w-40" />
+          <Skeleton className="h-4 w-64" />
+        </div>
+        <Skeleton className="h-10 w-36" />
+      </div>
+      <Skeleton className="h-16 w-full" />
+      <Skeleton className="h-80 w-full" />
+    </div>
+  );
+}
 
-  const supabase = await createClient();
-  const targetCurrency = (
-    ctx.settings.default_currency || 'INR'
-  )
-    .trim()
-    .toUpperCase();
+async function ReceiptsDataSection({
+  userId,
+  targetCurrency,
+}: {
+  userId: string;
+  targetCurrency: string;
+}) {
+  const { receiptsRes, policiesRes, evaluation, splitsRes } = await withPerfLog(
+    'receipts.total',
+    async () => {
+      const supabase = await createClient();
 
-  const [receiptsRes, policiesRes, splitsRes] = await Promise.all([
-    loadUserReceiptsWithDetails(supabase, ctx.user.id),
-    loadUserPolicies(supabase, ctx.user.id),
-    loadUserSplitsWorkspace(supabase, ctx.user.id, targetCurrency),
-  ]);
+      const [loadedReceipts, loadedPolicies] = await Promise.all([
+        withPerfLog('receipts.loadDetails', () =>
+          loadUserReceiptsWithDetails(supabase, userId)
+        ),
+        withPerfLog('receipts.loadPolicies', () =>
+          loadUserPolicies(supabase, userId)
+        ),
+      ]);
 
-  const evaluation = await evaluateUserPolicies(
-    supabase,
-    receiptsRes.receipts,
-    policiesRes.policies
+      const [policyEval, loadedSplits] = await Promise.all([
+        withPerfLog('receipts.evaluatePolicies', () =>
+          evaluateUserPolicies(
+            supabase,
+            loadedReceipts.receipts,
+            loadedPolicies.policies
+          )
+        ),
+        withPerfLog('receipts.loadSplits', () =>
+          loadUserSplitsWorkspace(supabase, userId, targetCurrency, {
+            preloadedReceipts: loadedReceipts.receipts,
+          })
+        ),
+      ]);
+
+      return {
+        receiptsRes: loadedReceipts,
+        policiesRes: loadedPolicies,
+        evaluation: policyEval,
+        splitsRes: loadedSplits,
+      };
+    }
   );
 
   const syncKey = `${receiptsRes.receipts
@@ -46,5 +85,26 @@ export default async function ReceiptsPage() {
       initialSplits={splitsRes.data?.splits ?? []}
       initialError={receiptsRes.error || policiesRes.error || splitsRes.error}
     />
+  );
+}
+
+export default async function ReceiptsPage() {
+  const ctx = await withPerfLog('receipts.getAppLayoutContext', () =>
+    getAppLayoutContext()
+  );
+  if (!ctx) {
+    redirect('/login');
+  }
+
+  const targetCurrency = (
+    ctx.settings.default_currency || 'INR'
+  )
+    .trim()
+    .toUpperCase();
+
+  return (
+    <React.Suspense fallback={<ReceiptsLoadingSkeleton />}>
+      <ReceiptsDataSection userId={ctx.user.id} targetCurrency={targetCurrency} />
+    </React.Suspense>
   );
 }

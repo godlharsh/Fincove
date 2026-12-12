@@ -1,10 +1,11 @@
 import { notFound, redirect } from 'next/navigation';
 import { createClient } from '@/lib/supabase/server';
-import { getAuthenticatedUserContext } from '@/lib/supabase/user-context';
+import { getAppLayoutContext } from '@/lib/supabase/user-context';
 import { receiptIdSchema } from '@/lib/validation';
 import { evaluateUserPolicies, loadUserPolicies } from '@/lib/policies';
-import { loadUserSplitsWorkspace } from '@/lib/splits';
+import { loadReceiptSplitForReview } from '@/lib/splits';
 import { ReceiptReviewClient } from '@/components/review/receipt-review-client';
+import { withPerfLog } from '@/lib/perf';
 import type { Receipt, ReceiptLineItem } from '@/types/database';
 import type { ReceiptWithUrl } from '@/types';
 
@@ -15,7 +16,9 @@ export default async function ReceiptReviewPage({
 }: {
   params: Promise<{ id: string }>;
 }) {
-  const ctx = await getAuthenticatedUserContext();
+  const ctx = await withPerfLog('receiptReview.getAppLayoutContext', () =>
+    getAppLayoutContext()
+  );
   if (!ctx) {
     redirect('/login');
   }
@@ -26,64 +29,104 @@ export default async function ReceiptReviewPage({
     notFound();
   }
 
-  const supabase = await createClient();
-  const { data: receipt } = await supabase
-    .from('receipts')
-    .select('*')
-    .eq('id', parsedId.data.id)
-    .eq('user_id', ctx.user.id)
-    .maybeSingle<Receipt>();
-
-  if (!receipt) {
-    notFound();
-  }
-
   const targetCurrency = (
     ctx.settings.default_currency || 'INR'
   )
     .trim()
     .toUpperCase();
 
-  const [signedResult, lineItemsResult, queueResult, dupResult, policiesRes, splitsRes] =
-    await Promise.all([
-      supabase.storage.from('receipts').createSignedUrl(receipt.file_path, 3600),
-      supabase
-        .from('receipt_line_items')
-        .select('*')
-        .eq('receipt_id', receipt.id)
-        .eq('user_id', ctx.user.id)
-        .order('created_at', { ascending: true }),
-      supabase
-        .from('receipts')
-        .select('id')
-        .eq('user_id', ctx.user.id)
-        .eq('status', 'needs_review')
-        .order('created_at', { ascending: false }),
-      receipt.duplicate_of
-        ? supabase
-            .from('receipts')
-            .select('id, file_name, merchant, receipt_date')
-            .eq('id', receipt.duplicate_of)
-            .eq('user_id', ctx.user.id)
-            .maybeSingle<{
-              id: string;
-              file_name: string;
-              merchant: string | null;
-              receipt_date: string | null;
-            }>()
-        : Promise.resolve({ data: null }),
-      loadUserPolicies(supabase, ctx.user.id),
-      loadUserSplitsWorkspace(supabase, ctx.user.id, targetCurrency),
-    ]);
+  const loaded = await withPerfLog('receiptReview.total', async () => {
+    const supabase = await createClient();
+    const { data: receiptRow } = await withPerfLog(
+      'receiptReview.receipt',
+      async () =>
+        supabase
+          .from('receipts')
+          .select('*')
+          .eq('id', parsedId.data.id)
+          .eq('user_id', ctx.user.id)
+          .maybeSingle<Receipt>()
+    );
 
-  const initialSplit =
-    splitsRes.data?.splits.find((s) => s.receipt_id === receipt.id) ?? null;
+    if (!receiptRow) {
+      return null;
+    }
 
-  const policyEvaluation = await evaluateUserPolicies(
-    supabase,
-    [receipt],
-    policiesRes.policies
-  );
+    const [
+      signedResult,
+      lineItemsResult,
+      queueResult,
+      dupResult,
+      policiesRes,
+      splitRes,
+    ] = await withPerfLog('receiptReview.detailsBatch', () =>
+      Promise.all([
+        supabase.storage
+          .from('receipts')
+          .createSignedUrl(receiptRow.file_path, 3600),
+        supabase
+          .from('receipt_line_items')
+          .select('*')
+          .eq('receipt_id', receiptRow.id)
+          .eq('user_id', ctx.user.id)
+          .order('created_at', { ascending: true }),
+        supabase
+          .from('receipts')
+          .select('id')
+          .eq('user_id', ctx.user.id)
+          .eq('status', 'needs_review')
+          .order('created_at', { ascending: false }),
+        receiptRow.duplicate_of
+          ? supabase
+              .from('receipts')
+              .select('id, file_name, merchant, receipt_date')
+              .eq('id', receiptRow.duplicate_of)
+              .eq('user_id', ctx.user.id)
+              .maybeSingle<{
+                id: string;
+                file_name: string;
+                merchant: string | null;
+                receipt_date: string | null;
+              }>()
+          : Promise.resolve({ data: null }),
+        loadUserPolicies(supabase, ctx.user.id),
+        loadReceiptSplitForReview(supabase, ctx.user.id, receiptRow.id),
+      ])
+    );
+
+    const policyEvaluation = await withPerfLog(
+      'receiptReview.evaluatePolicies',
+      () => evaluateUserPolicies(supabase, [receiptRow], policiesRes.policies)
+    );
+
+    return {
+      receipt: receiptRow,
+      signedResult,
+      lineItemsResult,
+      queueResult,
+      dupResult,
+      policiesRes,
+      splitRes,
+      policyEvaluation,
+    };
+  });
+
+  if (!loaded) {
+    notFound();
+  }
+
+  const {
+    receipt,
+    signedResult,
+    lineItemsResult,
+    queueResult,
+    dupResult,
+    policiesRes,
+    splitRes,
+    policyEvaluation,
+  } = loaded;
+
+  const initialSplit = splitRes.split;
   const initialPolicySummary = policyEvaluation.byReceiptId[receipt.id] ?? {
     receipt_id: receipt.id,
     violations: [],
@@ -116,7 +159,7 @@ export default async function ReceiptReviewPage({
       initialReceipt={fullReceipt}
       initialPolicies={policiesRes.policies}
       initialPolicySummary={initialPolicySummary}
-      initialMembers={splitsRes.data?.members ?? []}
+      initialMembers={splitRes.members}
       initialSplit={initialSplit}
       defaultCurrency={targetCurrency}
       prevReceiptId={prevReceiptId}

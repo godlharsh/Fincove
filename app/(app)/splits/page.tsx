@@ -1,13 +1,13 @@
 import { redirect } from 'next/navigation';
 import { createClient } from '@/lib/supabase/server';
-import { getAuthenticatedUserContext } from '@/lib/supabase/user-context';
+import { getAppLayoutContext } from '@/lib/supabase/user-context';
 import { loadUserSplitsWorkspace } from '@/lib/splits';
 import { SplitsClient } from '@/components/splits/splits-client';
 
 export const dynamic = 'force-dynamic';
 
 export default async function SplitsPage() {
-  const ctx = await getAuthenticatedUserContext();
+  const ctx = await getAppLayoutContext();
   if (!ctx) {
     redirect('/login');
   }

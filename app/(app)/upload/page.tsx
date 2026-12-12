@@ -1,19 +1,19 @@
 import { redirect } from 'next/navigation';
 import { createClient } from '@/lib/supabase/server';
+import { getSessionUser } from '@/lib/supabase/user-context';
 import { UploadClient } from '@/components/upload/upload-client';
 import { listSampleFiles } from '@/lib/demo';
 
 export const dynamic = 'force-dynamic';
 
 export default async function UploadPage() {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const user = await getSessionUser();
 
   if (!user) {
     redirect('/login');
   }
+
+  const supabase = await createClient();
 
   const [{ count }, samples] = await Promise.all([
     supabase

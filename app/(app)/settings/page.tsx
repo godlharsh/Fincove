@@ -1,12 +1,12 @@
 import { redirect } from 'next/navigation';
 import { createClient } from '@/lib/supabase/server';
-import { getAuthenticatedUserContext } from '@/lib/supabase/user-context';
+import { getAppLayoutContext } from '@/lib/supabase/user-context';
 import { SettingsClient } from '@/components/settings/settings-client';
 
 export const dynamic = 'force-dynamic';
 
 export default async function SettingsPage() {
-  const ctx = await getAuthenticatedUserContext();
+  const ctx = await getAppLayoutContext();
   if (!ctx) {
     redirect('/login');
   }

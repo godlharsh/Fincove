@@ -1,7 +1,6 @@
 'use client';
 
 import * as React from 'react';
-import { useRouter } from 'next/navigation';
 import {
   Menu,
   Calendar,
@@ -10,7 +9,8 @@ import {
   ChevronDown,
   Loader2,
 } from 'lucide-react';
-import { createClient } from '@/lib/supabase/client';
+import { signOutAction } from '@/app/(auth)/actions';
+import { isNextRedirectError } from '@/lib/auth-errors';
 import { DATE_RANGE_OPTIONS, SUPPORTED_CURRENCIES } from '@/lib/constants';
 import { useWorkspace } from './workspace-provider';
 import { useToast } from '@/components/ui/toast';
@@ -22,7 +22,6 @@ export interface TopbarProps {
 }
 
 export function Topbar({ onOpenMobileMenu }: TopbarProps) {
-  const router = useRouter();
   const { toast } = useToast();
   const {
     displayName,
@@ -39,6 +38,7 @@ export function Topbar({ onOpenMobileMenu }: TopbarProps) {
 
   const [menuOpen, setMenuOpen] = React.useState(false);
   const [signingOut, setSigningOut] = React.useState(false);
+  const signingOutRef = React.useRef(false);
   const menuRef = React.useRef<HTMLDivElement>(null);
 
   React.useEffect(() => {
@@ -60,21 +60,26 @@ export function Topbar({ onOpenMobileMenu }: TopbarProps) {
   }, [menuOpen]);
 
   const handleSignOut = async () => {
+    if (signingOutRef.current || signingOut) return;
+    signingOutRef.current = true;
     setSigningOut(true);
     try {
-      const supabase = createClient();
-      const { error } = await supabase.auth.signOut();
-      if (error) throw error;
       setMenuOpen(false);
-      router.push('/login');
-      router.refresh();
+      const result = await signOutAction();
+      if (result?.error) {
+        throw new Error(result.error);
+      }
     } catch (err) {
+      if (isNextRedirectError(err)) {
+        throw err;
+      }
       toast({
         variant: 'error',
         title: 'Sign out failed',
         description:
           err instanceof Error ? err.message : 'Please try again.',
       });
+      signingOutRef.current = false;
       setSigningOut(false);
     }
   };

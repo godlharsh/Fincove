@@ -61,7 +61,7 @@ export interface SpendingOverTimeChartProps {
   emptyDescription?: string;
 }
 
-export function SpendingOverTimeChart({
+export const SpendingOverTimeChart = React.memo(function SpendingOverTimeChart({
   data,
   currency,
   granularity = 'daily',
@@ -161,7 +161,7 @@ export function SpendingOverTimeChart({
       </CardContent>
     </Card>
   );
-}
+});
 
 export interface SpendingByCategoryChartProps {
   data: CategoryBreakdown[];
@@ -170,7 +170,7 @@ export interface SpendingByCategoryChartProps {
   emptyDescription?: string;
 }
 
-export function SpendingByCategoryChart({
+export const SpendingByCategoryChart = React.memo(function SpendingByCategoryChart({
   data,
   currency,
   onSelectCategory,
@@ -288,7 +288,7 @@ export function SpendingByCategoryChart({
       </CardContent>
     </Card>
   );
-}
+});
 
 export interface TopMerchantsChartProps {
   data: MerchantBreakdown[];
@@ -296,7 +296,7 @@ export interface TopMerchantsChartProps {
   onSelectMerchant?: (merchant: string) => void;
 }
 
-export function TopMerchantsChart({
+export const TopMerchantsChart = React.memo(function TopMerchantsChart({
   data,
   currency,
   onSelectMerchant,
@@ -398,4 +398,4 @@ export function TopMerchantsChart({
       </CardContent>
     </Card>
   );
-}
+});

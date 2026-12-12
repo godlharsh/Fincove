@@ -12,6 +12,10 @@ import {
   loadUserSplitsWorkspace,
   type BalancesComputation,
 } from '@/lib/splits';
+import {
+  RECEIPT_LIST_COLUMNS,
+  normalizeReceiptListRows,
+} from '@/lib/supabase/receipts-loader';
 
 export async function loadReportContext(
   supabase: SupabaseClient,
@@ -43,7 +47,7 @@ export async function loadReportContext(
       .maybeSingle(),
     supabase
       .from('receipts')
-      .select('*')
+      .select(RECEIPT_LIST_COLUMNS)
       .eq('user_id', userId)
       .order('receipt_date', { ascending: false, nullsFirst: false }),
     loadUserPolicies(supabase, userId),
@@ -79,10 +83,14 @@ export async function loadReportContext(
     category,
   };
 
-  const receipts = (receiptsResult.data ?? []) as Receipt[];
+  const receipts = normalizeReceiptListRows(
+    receiptsResult.data as Array<Omit<Receipt, 'raw_extraction'>> | null
+  );
   const [policyEval, splitsRes] = await Promise.all([
     evaluateUserPolicies(supabase, receipts, policiesResult.policies),
-    loadUserSplitsWorkspace(supabase, userId, targetCurrency),
+    loadUserSplitsWorkspace(supabase, userId, targetCurrency, {
+      preloadedReceipts: receipts,
+    }),
   ]);
 
   return {

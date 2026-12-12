@@ -3,6 +3,7 @@
 import * as React from 'react';
 import Link from 'next/link';
 import Image from 'next/image';
+import dynamic from 'next/dynamic';
 import { useRouter } from 'next/navigation';
 import {
   ArrowLeft,
@@ -46,8 +47,15 @@ import {
   type SplitGroupWithShares,
   type SplitsWorkspaceData,
 } from '@/lib/splits';
-import { SplitReceiptDialog } from '@/components/splits/split-receipt-dialog';
 import { formatCurrency, formatFileSize, formatShortDate } from '@/lib/format';
+
+const SplitReceiptDialog = dynamic(
+  () =>
+    import('@/components/splits/split-receipt-dialog').then(
+      (mod) => mod.SplitReceiptDialog
+    ),
+  { ssr: false }
+);
 import type {
   FieldConfidence,
   Json,

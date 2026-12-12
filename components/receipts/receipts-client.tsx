@@ -3,6 +3,7 @@
 import * as React from 'react';
 import Link from 'next/link';
 import Image from 'next/image';
+import dynamic from 'next/dynamic';
 import { useRouter, useSearchParams } from 'next/navigation';
 import {
   FileText,
@@ -50,8 +51,15 @@ import type {
 import type { ReceiptWithUrl } from '@/types';
 import type { ReceiptPolicySummary, WorkspacePolicyEvaluation } from '@/lib/policies';
 import type { SplitGroupWithShares, SplitsWorkspaceData } from '@/lib/splits';
-import { SplitReceiptDialog } from '@/components/splits/split-receipt-dialog';
 import { cn } from '@/lib/cn';
+
+const SplitReceiptDialog = dynamic(
+  () =>
+    import('@/components/splits/split-receipt-dialog').then(
+      (mod) => mod.SplitReceiptDialog
+    ),
+  { ssr: false }
+);
 
 export interface ReceiptsClientProps {
   initialReceipts: ReceiptWithUrl[];

@@ -139,6 +139,66 @@ export async function evaluatePolicies(
     return promise;
   };
 
+  // Pre-collect and resolve all unique cross-currency (from, to, date) pairs in parallel
+  // so evaluations with many receipts do not issue sequential FX/DB round-trips.
+  const prefetchPromises: Array<Promise<GetRateResult>> = [];
+  for (const receipt of receipts) {
+    if (receipt.status === 'failed') continue;
+    if (
+      receipt.total_amount === null ||
+      receipt.total_amount === undefined ||
+      !Number.isFinite(Number(receipt.total_amount))
+    ) {
+      continue;
+    }
+    const receiptCategoryNorm = normalizeCategory(receipt.category);
+    const originalCurrency = receipt.original_currency?.trim().toUpperCase() || null;
+    const targetCurrency = receipt.target_currency?.trim().toUpperCase() || null;
+
+    for (const policy of activePoliciesList) {
+      if (policy.type === 'restricted_category') continue;
+      const targetCategory = getEffectivePolicyCategory(policy);
+      if (
+        targetCategory &&
+        (!receiptCategoryNorm ||
+          receiptCategoryNorm !== normalizeCategory(targetCategory))
+      ) {
+        continue;
+      }
+      if (
+        policy.limit_amount === null ||
+        policy.limit_amount === undefined ||
+        !Number.isFinite(Number(policy.limit_amount))
+      ) {
+        continue;
+      }
+      const policyCurrency = (policy.currency || 'INR').trim().toUpperCase();
+      const hasConvertedMatch =
+        targetCurrency === policyCurrency &&
+        receipt.converted_amount !== null &&
+        receipt.converted_amount !== undefined &&
+        Number.isFinite(Number(receipt.converted_amount));
+
+      if (
+        !hasConvertedMatch &&
+        originalCurrency &&
+        originalCurrency !== policyCurrency &&
+        receipt.receipt_date
+      ) {
+        prefetchPromises.push(
+          resolveRateDeduplicated(
+            originalCurrency,
+            policyCurrency,
+            receipt.receipt_date
+          )
+        );
+      }
+    }
+  }
+  if (prefetchPromises.length > 0) {
+    await Promise.all(prefetchPromises);
+  }
+
   for (const receipt of receipts) {
     if (receipt.status === 'failed') continue;
 

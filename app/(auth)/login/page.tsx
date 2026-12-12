@@ -2,22 +2,23 @@
 
 import * as React from 'react';
 import Link from 'next/link';
-import { useRouter, useSearchParams } from 'next/navigation';
-import { AlertCircle, ArrowRight } from 'lucide-react';
+import { useSearchParams } from 'next/navigation';
+import { AlertCircle, CheckCircle2, ArrowRight } from 'lucide-react';
 import { AuthShell } from '@/components/auth/auth-shell';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { createClient } from '@/lib/supabase/client';
 import { loginSchema } from '@/lib/validation';
-import { formatAuthError } from '@/lib/auth-errors';
+import { formatAuthError, isNextRedirectError } from '@/lib/auth-errors';
+import { loginAction } from '@/app/(auth)/actions';
 
 function LoginForm() {
-  const router = useRouter();
   const searchParams = useSearchParams();
   const nextPath = searchParams.get('next') || '/';
   const configError = searchParams.get('error') === 'config';
+  const signupSuccess = searchParams.get('signup') === 'success';
+  const prefilledEmail = searchParams.get('email') || '';
 
-  const [email, setEmail] = React.useState('');
+  const [email, setEmail] = React.useState(prefilledEmail);
   const [password, setPassword] = React.useState('');
   const [fieldErrors, setFieldErrors] = React.useState<{
     email?: string;
@@ -29,9 +30,23 @@ function LoginForm() {
       : null
   );
   const [isSubmitting, setIsSubmitting] = React.useState(false);
+  const submittingRef = React.useRef(false);
+
+  React.useEffect(() => {
+    const onPageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) {
+        submittingRef.current = false;
+        setIsSubmitting(false);
+      }
+    };
+    window.addEventListener('pageshow', onPageShow);
+    return () => window.removeEventListener('pageshow', onPageShow);
+  }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submittingRef.current || isSubmitting) return;
+
     setFormError(null);
     setFieldErrors({});
 
@@ -46,32 +61,44 @@ function LoginForm() {
       return;
     }
 
+    submittingRef.current = true;
     setIsSubmitting(true);
     try {
-      const supabase = createClient();
-      const { error } = await supabase.auth.signInWithPassword({
+      const result = await loginAction({
         email: parsed.data.email,
         password: parsed.data.password,
+        next: nextPath,
       });
 
-      if (error) {
-        setFormError(formatAuthError(error));
+      if (result?.error) {
+        setFormError(result.error);
+        submittingRef.current = false;
+        setIsSubmitting(false);
         return;
       }
-
-      const safeDestination =
-        nextPath.startsWith('/') && !nextPath.startsWith('//') ? nextPath : '/';
-      router.push(safeDestination);
-      router.refresh();
+      // On success, loginAction sets cookies and redirects in the same response.
     } catch (err) {
+      if (isNextRedirectError(err)) {
+        throw err;
+      }
       setFormError(formatAuthError(err));
-    } finally {
+      submittingRef.current = false;
       setIsSubmitting(false);
     }
   };
 
   return (
     <form onSubmit={handleSubmit} className="space-y-4" noValidate>
+      {signupSuccess && !formError && (
+        <div
+          role="status"
+          className="flex items-start gap-2.5 rounded-[8px] border border-[#A7F3D0] bg-[#ECFDF5] px-3.5 py-3 text-xs text-[#065F46]"
+        >
+          <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5 text-[var(--color-success)]" />
+          <span>Account created successfully. Please sign in.</span>
+        </div>
+      )}
+
       {formError && (
         <div
           role="alert"

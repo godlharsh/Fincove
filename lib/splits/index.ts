@@ -20,6 +20,7 @@ export {
   validateCustomSharesAgainstReceiptTotal,
   ensureSelfMember,
   loadUserSplitsWorkspace,
+  loadReceiptSplitForReview,
   syncReceiptSplitAttention,
   type SplitsWorkspaceData,
 } from './service';
