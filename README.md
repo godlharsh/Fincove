@@ -24,7 +24,7 @@ Individuals and small teams often lose track of receipts scattered across emails
 upload → validation → AI extraction → review → conversion → storage → analytics/reports
 ```
 
-Phase 4B-1 adds **expense policies** (`total_limit`, `meal_limit`, `category_limit`, `restricted_category`) evaluated deterministically across Dashboard, Review, Receipts, CSV, and PDF exports while keeping AI assistant and splits for upcoming phases.
+Phase 4B-2 adds the grounded **AI Spending Assistant** (`/assistant`) powered by Gemini function calling, read-only `lib/analytics` and `lib/policies` tools, strict placeholder number verification, and direct receipt citations while keeping Split Expenses for Phase 5.
 
 ## AI Extraction
 
@@ -67,6 +67,13 @@ Phase 4B-1 adds **expense policies** (`total_limit`, `meal_limit`, `category_lim
 - **Exact semantics:** Equal-to-limit receipts are allowed; only amounts strictly greater than `limit_amount` trigger a violation warning (`evaluated_amount > limit_amount`). Violations are recomputed on read from live receipt and policy data rather than stored as stale copies.
 - **Currency handling:** Amounts are compared in the policy's currency. When the policy currency matches the receipt's `target_currency`, FINCOVE uses `converted_amount`; otherwise it converts the original receipt amount to the policy currency via `lib/fx` (using the `exchange_rates` cache, deduplicated by `(from, to, date)`). If a rate is unavailable or currency/date is missing, the check is marked `"Could not evaluate"` rather than pass or fail.
 - **Integrations:** Violations appear live on the Review screen, as badges on Review Queue and Receipts, in the Dashboard **Policy Alerts** card and Attention panel, in the CSV `policy_violations` column (`;`-separated), and in a dedicated **Policy Violations** PDF section when present.
+
+## AI Spending Assistant
+
+- **Tool-based grounding (`/assistant`):** `POST /api/assistant` uses `@google/genai` function calling (`GEMINI_MODEL`) with up to 3 read-only tool rounds per question (`get_spending_summary`, `spending_by_category`, `spending_by_merchant`, `spending_over_time`, `list_receipts`, `get_policy_violations`, `compare_periods`).
+- **Server-computed numbers:** Every spending total, count, percentage, and policy violation is computed strictly on the server via `lib/analytics` and `lib/policies` over confirmed, converted receipts in the user's target currency (reporting awaiting-review and failed-conversion exclusions explicitly).
+- **Placeholder numbers guard:** The model writes answers using `{{placeholder}}` tokens substituted by the server. Any leftover placeholder or ungrounded numeric figure triggers a single regeneration and, if still invalid, falls back to a deterministic server-built summary.
+- **Receipt citations & limits:** Every answer states the interpreted date range and basis and links directly to underlying receipts (plus `/receipts` with matching filters). Requests are rate-limited (15/min/user), time-bounded (40s), treat receipt text strictly as untrusted data against prompt injection, and keep recent chat turns in client state only.
 
 ## Tech Stack
 

@@ -91,6 +91,17 @@ export function ReceiptsClient({
   const merchantFilter = searchParams.get('merchant')?.trim() || '';
   const currencyFilter = searchParams.get('currency')?.trim().toUpperCase() || '';
   const statusFilter = searchParams.get('status')?.trim() || '';
+  const fromDateFilter = searchParams.get('from_date')?.trim() || '';
+  const toDateFilter = searchParams.get('to_date')?.trim() || '';
+  const idsFilterRaw = searchParams.get('ids')?.trim() || '';
+  const idsFilterSet = React.useMemo(() => {
+    if (!idsFilterRaw) return null;
+    const parts = idsFilterRaw
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    return parts.length > 0 ? new Set(parts) : null;
+  }, [idsFilterRaw]);
 
   const [receipts, setReceipts] =
     React.useState<ReceiptWithUrl[]>(initialReceipts);
@@ -127,6 +138,9 @@ export function ReceiptsClient({
 
   const filteredReceipts = React.useMemo(() => {
     return receipts.filter((r) => {
+      if (idsFilterSet && !idsFilterSet.has(r.id)) {
+        return false;
+      }
       if (categoryFilter) {
         const cat = r.category?.trim() || 'Uncategorized';
         if (cat.toLowerCase() !== categoryFilter.toLowerCase()) return false;
@@ -144,12 +158,33 @@ export function ReceiptsClient({
       if (statusFilter && r.status !== statusFilter) {
         return false;
       }
+      if (fromDateFilter) {
+        if (!r.receipt_date || r.receipt_date < fromDateFilter) return false;
+      }
+      if (toDateFilter) {
+        if (!r.receipt_date || r.receipt_date > toDateFilter) return false;
+      }
       return true;
     });
-  }, [receipts, categoryFilter, merchantFilter, currencyFilter, statusFilter]);
+  }, [
+    receipts,
+    idsFilterSet,
+    categoryFilter,
+    merchantFilter,
+    currencyFilter,
+    statusFilter,
+    fromDateFilter,
+    toDateFilter,
+  ]);
 
   const hasActiveFilters = Boolean(
-    categoryFilter || merchantFilter || currencyFilter || statusFilter
+    idsFilterSet ||
+      categoryFilter ||
+      merchantFilter ||
+      currencyFilter ||
+      statusFilter ||
+      fromDateFilter ||
+      toDateFilter
   );
   const [isLoading, setIsLoading] = React.useState(false);
   const [error, setError] = React.useState<string | null>(initialError);
