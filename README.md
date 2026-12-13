@@ -14,17 +14,6 @@ FINCOVE is an AI-assisted expense vault, review workflow, and reporting web appl
 
 ---
 
-## Screenshots
-
-> **Pending:** No screenshot image files are currently stored in this repository.
->
-> To add verified captures later (for example in `docs/screenshots/`), include views of:
-> - **Dashboard** (`/`) — Confirmed spend KPIs, spending charts, recent receipts, and attention queue
-> - **Receipt Review & Correction** (`/receipts/[id]/review`) — Side-by-side image/PDF viewer, per-field confidence badges, live validation flags, policy alerts, and Frankfurter FX panel
-> - **AI Spending Assistant** (`/assistant`) — Tool-grounded expense Q&A with checked date ranges, confirmed/excluded basis counts, and source receipt links
-
----
-
 ## Problem Statement & Solution
 
 ### The Problem
