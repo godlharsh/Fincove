@@ -14,6 +14,8 @@ import {
 } from '@/lib/assistant';
 import type { Receipt } from '@/types/database';
 
+export const maxDuration = 120;
+
 const assistantRequestSchema = z.object({
   message: z
     .string()

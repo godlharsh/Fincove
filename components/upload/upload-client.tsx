@@ -27,12 +27,24 @@ import { computeFileSha256 } from '@/lib/hash';
 import { ACCEPTED_MIME_TYPES, MAX_BATCH_FILES } from '@/lib/constants';
 import { formatFileSize, sanitizeStorageFilename } from '@/lib/format';
 import { validateReceiptFile } from '@/lib/validation';
+import { downscaleLargeReceiptImage } from '@/lib/upload/image-downscale';
+import { isProcessingReceiptStale } from '@/lib/ai/constants';
+import type { Receipt } from '@/types/database';
 import type { UploadItemStatus, UploadQueueItem } from '@/types';
 import type { SampleFileEntry } from '@/lib/demo/manifest';
 import { TrySamplesCard } from '@/components/demo/try-samples-card';
 import { cn } from '@/lib/cn';
 
-const MAX_CONCURRENT_EXTRACTIONS = 2;
+const MAX_UPLOAD_CONCURRENCY = 3;
+const DEFAULT_CONCURRENT_EXTRACTIONS = 2;
+const MIN_EXTRACT_SPACING_MS = 1000;
+const RATE_LIMIT_SPACING_MS = 2500;
+const MAX_CLIENT_RATE_LIMIT_RETRIES = 2;
+const POLL_INTERVAL_MS = 2500;
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 interface RejectedFile {
   id: string;
@@ -48,6 +60,7 @@ const STATUS_BADGE: Record<
   queued: { label: 'Queued', variant: 'neutral' },
   uploading: { label: 'Uploading', variant: 'teal' },
   scanning: { label: 'Scanning', variant: 'teal' },
+  waiting_rate_limit: { label: 'Rate limit wait', variant: 'warning' },
   ready_for_review: { label: 'Ready for review', variant: 'success' },
   failed: { label: 'Failed', variant: 'danger' },
   skipped: { label: 'Skipped', variant: 'warning' },
@@ -56,20 +69,36 @@ const STATUS_BADGE: Record<
 export interface UploadClientProps {
   samples?: SampleFileEntry[];
   hasExistingReceipts?: boolean;
+  initialPendingReceipts?: Receipt[];
 }
 
 export function UploadClient({
   samples = [],
   hasExistingReceipts = false,
+  initialPendingReceipts = [],
 }: UploadClientProps) {
   const { toast } = useToast();
   const inputRef = React.useRef<HTMLInputElement>(null);
 
   const [items, setItems] = React.useState<UploadQueueItem[]>([]);
+  const [vaultPendingReceipts, setVaultPendingReceipts] = React.useState<
+    Receipt[]
+  >(initialPendingReceipts);
+  const [scanningVaultIds, setScanningVaultIds] = React.useState<
+    Record<string, boolean>
+  >({});
   const [rejectedFiles, setRejectedFiles] = React.useState<RejectedFile[]>([]);
   const [isDragging, setIsDragging] = React.useState(false);
   const [isHashing, setIsHashing] = React.useState(false);
   const [isProcessingBatch, setIsProcessingBatch] = React.useState(false);
+  const isMountedRef = React.useRef(true);
+
+  React.useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   const itemsRef = React.useRef<UploadQueueItem[]>(items);
   React.useEffect(() => {
@@ -252,8 +281,90 @@ export function UploadClient({
     []
   );
 
+  const refreshStatusFromDb = React.useCallback(async () => {
+    try {
+      const response = await fetch('/api/receipts', { cache: 'no-store' });
+      if (!response.ok || !isMountedRef.current) return;
+      const payload = (await response.json().catch(() => null)) as {
+        receipts?: Receipt[];
+      } | null;
+      const allReceipts = payload?.receipts;
+      if (!allReceipts || !isMountedRef.current) return;
+
+      const byId = new Map(allReceipts.map((r) => [r.id, r]));
+
+      setItems((prev) =>
+        prev.map((entry) => {
+          if (!entry.uploadedReceiptId) return entry;
+          const dbRow = byId.get(entry.uploadedReceiptId);
+          if (!dbRow) return entry;
+
+          if (dbRow.status === 'needs_review' || dbRow.status === 'confirmed') {
+            if (entry.status !== 'ready_for_review') {
+              return {
+                ...entry,
+                status: 'ready_for_review',
+                progress: 100,
+                error: null,
+                failedStage: null,
+                retryWaitSeconds: null,
+              };
+            }
+          } else if (
+            dbRow.status === 'failed' &&
+            entry.status !== 'waiting_rate_limit' &&
+            entry.status !== 'uploading'
+          ) {
+            return {
+              ...entry,
+              status: 'failed',
+              error: dbRow.extraction_error || entry.error || 'Extraction failed.',
+              failedStage: 'extract',
+              retryWaitSeconds: null,
+            };
+          }
+          return entry;
+        })
+      );
+
+      setVaultPendingReceipts(
+        allReceipts.filter(
+          (r) => r.status === 'uploaded' || r.status === 'processing'
+        )
+      );
+    } catch {
+      // Ignore transient poll errors; next tick will retry.
+    }
+  }, []);
+
+  const hasActivePollingTarget = React.useMemo(() => {
+    const hasInFlightItem = items.some(
+      (i) =>
+        i.status === 'uploading' ||
+        i.status === 'scanning' ||
+        i.status === 'waiting_rate_limit'
+    );
+    const hasActiveVaultRow = vaultPendingReceipts.some(
+      (r) =>
+        r.status === 'uploaded' ||
+        (r.status === 'processing' && !isProcessingReceiptStale(r.updated_at))
+    );
+    return hasInFlightItem || hasActiveVaultRow;
+  }, [items, vaultPendingReceipts]);
+
+  React.useEffect(() => {
+    if (!hasActivePollingTarget) return;
+    const timer = setInterval(() => {
+      void refreshStatusFromDb();
+    }, POLL_INTERVAL_MS);
+    return () => clearInterval(timer);
+  }, [hasActivePollingTarget, refreshStatusFromDb]);
+
   const uploadFileOnly = React.useCallback(
-    async (item: UploadQueueItem): Promise<string | null> => {
+    async (
+      item: UploadQueueItem,
+      authContext?: { userId: string; accessToken: string }
+    ): Promise<string | null> => {
       const supabase = createClient();
 
       const receiptId =
@@ -272,6 +383,7 @@ export function UploadClient({
                 progress: 0,
                 error: null,
                 failedStage: null,
+                retryWaitSeconds: null,
               }
             : entry
         )
@@ -280,21 +392,26 @@ export function UploadClient({
       let uploadedFilePath: string | null = null;
 
       try {
-        const {
-          data: { user },
-          error: userError,
-        } = await supabase.auth.getUser();
+        let userId = authContext?.userId;
+        let accessToken = authContext?.accessToken;
 
-        if (userError || !user) {
-          throw new Error('Your session expired. Please sign in again.');
-        }
+        if (!userId || !accessToken) {
+          const [userRes, sessionRes] = await Promise.all([
+            supabase.auth.getUser(),
+            supabase.auth.getSession(),
+          ]);
 
-        const {
-          data: { session },
-        } = await supabase.auth.getSession();
+          if (userRes.error || !userRes.data.user) {
+            throw new Error('Your session expired. Please sign in again.');
+          }
+          if (!sessionRes.data.session?.access_token) {
+            throw new Error(
+              'Missing active session token. Please sign in again.'
+            );
+          }
 
-        if (!session?.access_token) {
-          throw new Error('Missing active session token. Please sign in again.');
+          userId = userRes.data.user.id;
+          accessToken = sessionRes.data.session.access_token;
         }
 
         const validation = validateReceiptFile(item.file);
@@ -302,19 +419,24 @@ export function UploadClient({
           throw new Error(validation.reason);
         }
 
-        const fileHash = item.fileHash ?? (await computeFileSha256(item.file));
-        const filePath = `${user.id}/${receiptId}/${safeName}`;
+        const [fileHash, uploadFile] = await Promise.all([
+          item.fileHash ? Promise.resolve(item.fileHash) : computeFileSha256(item.file),
+          downscaleLargeReceiptImage(item.file),
+        ]);
+
+        const uploadMime = uploadFile.type || validation.mimeType;
+        const filePath = `${userId}/${receiptId}/${safeName}`;
 
         await uploadToStorageWithProgress({
           bucket: 'receipts',
           filePath,
-          file: item.file,
-          accessToken: session.access_token,
+          file: uploadFile,
+          accessToken,
           onProgress: (percent) => {
             setItems((prev) =>
               prev.map((entry) =>
                 entry.localId === item.localId
-                  ? { ...entry, progress: percent }
+                  ? { ...entry, progress: Math.min(95, percent) }
                   : entry
               )
             );
@@ -330,8 +452,8 @@ export function UploadClient({
             id: receiptId,
             file_path: filePath,
             file_name: item.file.name,
-            mime_type: validation.mimeType,
-            file_size: item.file.size,
+            mime_type: uploadMime,
+            file_size: uploadFile.size,
             file_hash: fileHash,
             duplicate_of: item.duplicateOfId,
           }),
@@ -354,6 +476,7 @@ export function UploadClient({
                   uploadedReceiptId: receiptId,
                   error: null,
                   failedStage: null,
+                  retryWaitSeconds: null,
                 }
               : entry
           )
@@ -377,6 +500,7 @@ export function UploadClient({
                   progress: 0,
                   error: message,
                   failedStage: 'upload',
+                  retryWaitSeconds: null,
                 }
               : entry
           )
@@ -388,68 +512,168 @@ export function UploadClient({
   );
 
   const extractUploadedItem = React.useCallback(
-    async (localId: string, receiptId: string): Promise<boolean> => {
-      setItems((prev) =>
-        prev.map((entry) =>
-          entry.localId === localId
-            ? {
-                ...entry,
-                status: 'scanning',
-                error: null,
-                failedStage: null,
+    async (
+      localId: string,
+      receiptId: string,
+      onRateLimited?: () => void
+    ): Promise<boolean> => {
+      let rateLimitAttempts = 0;
+
+      while (true) {
+        setItems((prev) =>
+          prev.map((entry) =>
+            entry.localId === localId
+              ? {
+                  ...entry,
+                  status: 'scanning',
+                  error: null,
+                  failedStage: null,
+                  retryWaitSeconds: null,
+                }
+              : entry
+          )
+        );
+
+        try {
+          const response = await fetch(`/api/receipts/${receiptId}/extract`, {
+            method: 'POST',
+          });
+
+          const payload = (await response.json().catch(() => null)) as {
+            error?: string;
+            code?: string | null;
+            retryAfterSeconds?: number | null;
+            receipt?: Receipt | null;
+          } | null;
+
+          if (response.status === 409 && payload?.code === 'ALREADY_PROCESSING') {
+            // Another request owns the lock; keep scanning badge so polling finishes cleanly.
+            return true;
+          }
+
+          if (response.status === 429) {
+            onRateLimited?.();
+            const waitSec =
+              typeof payload?.retryAfterSeconds === 'number' &&
+              payload.retryAfterSeconds > 0
+                ? payload.retryAfterSeconds
+                : 15;
+
+            if (rateLimitAttempts < MAX_CLIENT_RATE_LIMIT_RETRIES) {
+              rateLimitAttempts += 1;
+              for (let remaining = waitSec; remaining > 0; remaining -= 1) {
+                if (!isMountedRef.current) return false;
+                setItems((prev) =>
+                  prev.map((entry) =>
+                    entry.localId === localId
+                      ? {
+                          ...entry,
+                          status: 'waiting_rate_limit',
+                          retryWaitSeconds: remaining,
+                          rateLimitRetries: rateLimitAttempts,
+                          error: null,
+                        }
+                      : entry
+                  )
+                );
+                await sleep(1000);
               }
-            : entry
+              continue;
+            }
+
+            throw new Error(
+              payload?.error ||
+                'Gemini API rate limit reached. Wait a moment and click Retry.'
+            );
+          }
+
+          if (!response.ok) {
+            throw new Error(payload?.error || 'AI extraction failed. Please retry.');
+          }
+
+          setItems((prev) =>
+            prev.map((entry) =>
+              entry.localId === localId
+                ? {
+                    ...entry,
+                    status: 'ready_for_review',
+                    progress: 100,
+                    error: null,
+                    failedStage: null,
+                    retryWaitSeconds: null,
+                  }
+                : entry
+            )
+          );
+          return true;
+        } catch (err) {
+          const message =
+            err instanceof Error
+              ? err.message
+              : 'Receipt extraction failed. Please retry.';
+
+          setItems((prev) =>
+            prev.map((entry) =>
+              entry.localId === localId
+                ? {
+                    ...entry,
+                    status: 'failed',
+                    error: message,
+                    failedStage: 'extract',
+                    retryWaitSeconds: null,
+                  }
+                : entry
+            )
+          );
+          return false;
+        }
+      }
+    },
+    []
+  );
+
+  const handleScanVaultReceipt = React.useCallback(
+    async (receipt: Receipt) => {
+      setScanningVaultIds((prev) => ({ ...prev, [receipt.id]: true }));
+      setVaultPendingReceipts((prev) =>
+        prev.map((r) =>
+          r.id === receipt.id
+            ? { ...r, status: 'processing', extraction_error: null }
+            : r
         )
       );
 
       try {
-        const response = await fetch(`/api/receipts/${receiptId}/extract`, {
+        const res = await fetch(`/api/receipts/${receipt.id}/extract`, {
           method: 'POST',
         });
-
-        const payload = (await response.json().catch(() => null)) as {
+        const payload = (await res.json().catch(() => null)) as {
           error?: string;
+          code?: string | null;
         } | null;
 
-        if (!response.ok) {
-          throw new Error(payload?.error || 'AI extraction failed. Please retry.');
+        if (!res.ok && !(res.status === 409 && payload?.code === 'ALREADY_PROCESSING')) {
+          throw new Error(payload?.error || 'Failed to scan queued receipt.');
         }
 
-        setItems((prev) =>
-          prev.map((entry) =>
-            entry.localId === localId
-              ? {
-                  ...entry,
-                  status: 'ready_for_review',
-                  error: null,
-                  failedStage: null,
-                }
-              : entry
-          )
-        );
-        return true;
+        await refreshStatusFromDb();
       } catch (err) {
-        const message =
-          err instanceof Error
-            ? err.message
-            : 'Receipt extraction failed. Please retry.';
-
-        setItems((prev) =>
-          prev.map((entry) =>
-            entry.localId === localId
-              ? {
-                  ...entry,
-                  status: 'failed',
-                  error: message,
-                  failedStage: 'extract',
-                }
-              : entry
-          )
-        );
-        return false;
+        toast({
+          variant: 'error',
+          title: 'Scan failed',
+          description:
+            err instanceof Error ? err.message : 'Unable to scan receipt.',
+        });
+        await refreshStatusFromDb();
+      } finally {
+        setScanningVaultIds((prev) => {
+          const next = { ...prev };
+          delete next[receipt.id];
+          return next;
+        });
       }
     },
-    []
+    [refreshStatusFromDb, toast]
   );
 
   const handleRetryItem = React.useCallback(
@@ -475,37 +699,131 @@ export function UploadClient({
 
     setIsProcessingBatch(true);
 
-    let uploadFailures = 0;
-    const extractionQueue: Array<{ localId: string; receiptId: string }> = [];
-
-    // 1. Upload files to private Storage and insert DB rows
-    for (const item of readyItems) {
-      const receiptId = await uploadFileOnly(item);
-      if (receiptId) {
-        extractionQueue.push({ localId: item.localId, receiptId });
-      } else {
-        uploadFailures += 1;
+    // Fetch auth/session once for the batch instead of repeating on every file
+    const supabase = createClient();
+    let authContext: { userId: string; accessToken: string } | undefined;
+    try {
+      const [userRes, sessionRes] = await Promise.all([
+        supabase.auth.getUser(),
+        supabase.auth.getSession(),
+      ]);
+      if (userRes.data.user && sessionRes.data.session?.access_token) {
+        authContext = {
+          userId: userRes.data.user.id,
+          accessToken: sessionRes.data.session.access_token,
+        };
       }
+    } catch {
+      // uploadFileOnly falls back safely to explicit auth check + error display
     }
 
-    // 2. Automatically scan uploaded receipts with max concurrency of 2
+    let uploadCursor = 0;
+    let uploadFailures = 0;
+    let uploadsFinished = false;
+
+    const scanQueue: Array<{ localId: string; receiptId: string }> = [];
+    let scanConcurrencyCap = DEFAULT_CONCURRENT_EXTRACTIONS;
+    let extractSpacingMs = MIN_EXTRACT_SPACING_MS;
+    let nextDispatchAt = 0;
+    let activeScans = 0;
     let extractSucceeded = 0;
     let extractFailures = 0;
-    let cursor = 0;
 
-    const runWorker = async () => {
-      while (cursor < extractionQueue.length) {
-        const index = cursor;
-        cursor += 1;
-        const job = extractionQueue[index];
-        const ok = await extractUploadedItem(job.localId, job.receiptId);
-        if (ok) extractSucceeded += 1;
-        else extractFailures += 1;
+    let resolveWakeup: (() => void) | null = null;
+    const waitForSignal = () =>
+      new Promise<void>((resolve) => {
+        resolveWakeup = resolve;
+      });
+    const notifyCoordinator = () => {
+      const fn = resolveWakeup;
+      resolveWakeup = null;
+      fn?.();
+    };
+
+    const runUploadWorkers = async () => {
+      const workerCount = Math.min(MAX_UPLOAD_CONCURRENCY, readyItems.length);
+      await Promise.all(
+        Array.from({ length: workerCount }, async () => {
+          while (uploadCursor < readyItems.length) {
+            const index = uploadCursor;
+            uploadCursor += 1;
+            const item = readyItems[index];
+            const receiptId = await uploadFileOnly(item, authContext);
+            if (receiptId) {
+              scanQueue.push({ localId: item.localId, receiptId });
+            } else {
+              uploadFailures += 1;
+            }
+            notifyCoordinator();
+          }
+        })
+      );
+      uploadsFinished = true;
+      notifyCoordinator();
+    };
+
+    const runScanCoordinator = async () => {
+      const inFlightPromises = new Set<Promise<void>>();
+
+      while (
+        !uploadsFinished ||
+        scanQueue.length > 0 ||
+        inFlightPromises.size > 0
+      ) {
+        while (
+          scanQueue.length > 0 &&
+          activeScans < scanConcurrencyCap
+        ) {
+          const waitNeeded = nextDispatchAt - Date.now();
+          if (waitNeeded > 0) {
+            await sleep(waitNeeded);
+            // Re-check cap in case a concurrent 429 lowered it while sleeping
+            if (activeScans >= scanConcurrencyCap) {
+              break;
+            }
+          }
+
+          const job = scanQueue.shift();
+          if (!job) break;
+
+          nextDispatchAt = Date.now() + extractSpacingMs;
+          activeScans += 1;
+
+          const p = (async () => {
+            try {
+              const ok = await extractUploadedItem(
+                job.localId,
+                job.receiptId,
+                () => {
+                  // Drop concurrency to 1 and widen spacing after any 429
+                  scanConcurrencyCap = 1;
+                  extractSpacingMs = RATE_LIMIT_SPACING_MS;
+                }
+              );
+              if (ok) extractSucceeded += 1;
+              else extractFailures += 1;
+            } finally {
+              activeScans -= 1;
+              notifyCoordinator();
+            }
+          })();
+
+          inFlightPromises.add(p);
+          p.finally(() => inFlightPromises.delete(p));
+        }
+
+        if (
+          (scanQueue.length === 0 && !uploadsFinished) ||
+          (scanQueue.length > 0 && activeScans >= scanConcurrencyCap) ||
+          (uploadsFinished && scanQueue.length === 0 && inFlightPromises.size > 0)
+        ) {
+          await waitForSignal();
+        }
       }
     };
 
-    const workerCount = Math.min(MAX_CONCURRENT_EXTRACTIONS, extractionQueue.length);
-    await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+    await Promise.all([runUploadWorkers(), runScanCoordinator()]);
+    await refreshStatusFromDb();
 
     setIsProcessingBatch(false);
 
@@ -593,6 +911,19 @@ export function UploadClient({
   const completedOrSkippedCount = items.filter(
     (i) => i.status === 'ready_for_review' || i.status === 'skipped'
   ).length;
+  const trackedReceiptIds = React.useMemo(
+    () =>
+      new Set(
+        items
+          .map((i) => i.uploadedReceiptId)
+          .filter((id): id is string => Boolean(id))
+      ),
+    [items]
+  );
+  const visibleVaultPending = React.useMemo(
+    () => vaultPendingReceipts.filter((r) => !trackedReceiptIds.has(r.id)),
+    [vaultPendingReceipts, trackedReceiptIds]
+  );
 
   return (
     <div className="space-y-6">
@@ -796,7 +1127,9 @@ export function UploadClient({
                 item.file.type === 'application/pdf' ||
                 item.file.name.toLowerCase().endsWith('.pdf');
               const isInFlight =
-                item.status === 'uploading' || item.status === 'scanning';
+                item.status === 'uploading' ||
+                item.status === 'scanning' ||
+                item.status === 'waiting_rate_limit';
 
               return (
                 <Card key={item.localId} className="overflow-hidden">
@@ -832,7 +1165,10 @@ export function UploadClient({
                               {item.status === 'scanning' && (
                                 <Sparkles className="h-3 w-3 animate-pulse" />
                               )}
-                              {badge.label}
+                              {item.status === 'waiting_rate_limit' &&
+                              item.retryWaitSeconds
+                                ? `Retrying in ${item.retryWaitSeconds}s`
+                                : badge.label}
                             </Badge>
                           </div>
                           <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--color-text-muted)] tabular-nums">
@@ -882,21 +1218,25 @@ export function UploadClient({
                       </div>
                     </div>
 
-                    {/* Real upload progress & scanning indicator */}
+                    {/* Real upload progress, scanning & rate-limit countdown */}
                     {(item.status === 'uploading' ||
                       item.status === 'scanning' ||
+                      item.status === 'waiting_rate_limit' ||
                       item.status === 'ready_for_review') && (
                       <div className="mt-3 space-y-1">
                         <div className="flex items-center justify-between text-[11px] text-[var(--color-text-muted)] tabular-nums">
                           <span className="inline-flex items-center gap-1.5">
-                            {item.status === 'scanning' && (
+                            {(item.status === 'scanning' ||
+                              item.status === 'waiting_rate_limit') && (
                               <Loader2 className="h-3 w-3 animate-spin text-[var(--color-accent)]" />
                             )}
                             {item.status === 'ready_for_review'
                               ? 'Upload & AI scan complete'
-                              : item.status === 'scanning'
-                                ? 'Scanning receipt with AI extraction…'
-                                : 'Uploading to private storage…'}
+                              : item.status === 'waiting_rate_limit'
+                                ? `Waiting for the AI rate limit, retrying in ${item.retryWaitSeconds ?? 1}s…`
+                                : item.status === 'scanning'
+                                  ? 'Scanning receipt with AI extraction…'
+                                  : 'Uploading to private storage…'}
                           </span>
                           <span>{item.progress}%</span>
                         </div>
@@ -906,7 +1246,9 @@ export function UploadClient({
                               'h-full rounded-full transition-all duration-150',
                               item.status === 'ready_for_review'
                                 ? 'bg-[var(--color-success)]'
-                                : 'bg-[var(--color-accent-bright)]'
+                                : item.status === 'waiting_rate_limit'
+                                  ? 'bg-[var(--color-warning)]'
+                                  : 'bg-[var(--color-accent-bright)]'
                             )}
                             style={{ width: `${item.progress}%` }}
                           />
@@ -964,6 +1306,86 @@ export function UploadClient({
                         <AlertCircle className="h-4 w-4 shrink-0 mt-0.5 text-[var(--color-danger)]" />
                         <span>{item.error}</span>
                       </div>
+                    )}
+                  </CardContent>
+                </Card>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* DB-synced pending / in-flight vault receipts (persisted across reloads) */}
+      {visibleVaultPending.length > 0 && (
+        <div className="space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-semibold text-[var(--color-text-primary)]">
+                In-progress vault receipts ({visibleVaultPending.length})
+              </h2>
+              <p className="text-xs text-[var(--color-text-muted)]">
+                Synced directly from your database so progress persists if you reload or leave the page.
+              </p>
+            </div>
+            <Link href="/receipts">
+              <Button variant="ghost" size="sm">
+                Open Receipts
+              </Button>
+            </Link>
+          </div>
+
+          <div className="grid grid-cols-1 gap-2.5">
+            {visibleVaultPending.map((receipt) => {
+              const isStale =
+                receipt.status === 'processing' &&
+                isProcessingReceiptStale(receipt.updated_at);
+              const isActivelyScanning =
+                Boolean(scanningVaultIds[receipt.id]) ||
+                (receipt.status === 'processing' && !isStale);
+              const canTriggerScan = receipt.status === 'uploaded' || isStale;
+
+              return (
+                <Card key={receipt.id}>
+                  <CardContent className="p-3.5 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <FileText className="h-5 w-5 shrink-0 text-[var(--color-navy)]" />
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <p className="truncate text-sm font-medium text-[var(--color-text-primary)]">
+                            {receipt.file_name}
+                          </p>
+                          <Badge
+                            variant={
+                              isStale
+                                ? 'warning'
+                                : isActivelyScanning
+                                  ? 'teal'
+                                  : 'neutral'
+                            }
+                          >
+                            {isStale
+                              ? 'Stalled scan'
+                              : isActivelyScanning
+                                ? 'Scanning'
+                                : 'Queued'}
+                          </Badge>
+                        </div>
+                        <p className="text-xs text-[var(--color-text-muted)] tabular-nums">
+                          {formatFileSize(receipt.file_size)}
+                        </p>
+                      </div>
+                    </div>
+
+                    {canTriggerScan && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        isLoading={Boolean(scanningVaultIds[receipt.id])}
+                        onClick={() => void handleScanVaultReceipt(receipt)}
+                        leftIcon={<RotateCcw className="h-3.5 w-3.5" />}
+                      >
+                        {isStale ? 'Retry scan' : 'Scan now'}
+                      </Button>
                     )}
                   </CardContent>
                 </Card>

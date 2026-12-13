@@ -5,21 +5,32 @@ import {
   type ExtractionResult,
 } from '@/lib/validation';
 import { ACCEPTED_MIME_TYPES, MAX_FILE_SIZE_BYTES } from '@/lib/constants';
+import { parseGeminiRetryDelaySeconds } from '@/lib/ai/constants';
+import { logPerfMs, perfEnabled } from '@/lib/perf';
 
 const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
 const REQUEST_TIMEOUT_MS = 45_000;
+const MAX_EXTRACTION_BUDGET_MS = 95_000;
 const MAX_TRANSIENT_RETRIES = 2;
 const MAX_INVALID_JSON_RETRIES = 1;
+const MAX_INLINE_RATE_LIMIT_DELAY_SEC = 8;
 
 export class ExtractionError extends Error {
   readonly code: string;
   readonly httpStatus: number;
+  readonly retryAfterSeconds: number | null;
 
-  constructor(code: string, message: string, httpStatus = 500) {
+  constructor(
+    code: string,
+    message: string,
+    httpStatus = 500,
+    retryAfterSeconds: number | null = null
+  ) {
     super(message);
     this.name = 'ExtractionError';
     this.code = code;
     this.httpStatus = httpStatus;
+    this.retryAfterSeconds = retryAfterSeconds;
   }
 }
 
@@ -198,14 +209,34 @@ export async function extractReceiptWithGemini({
 
   const model = process.env.GEMINI_MODEL?.trim() || DEFAULT_GEMINI_MODEL;
   const ai = new GoogleGenAI({ apiKey });
+  const prepStart = performance.now();
   const base64Data = buffer.toString('base64');
+  logPerfMs(
+    `extract.imagePrep(${mimeType}, ${buffer.byteLength}B -> ${base64Data.length}chars)`,
+    prepStart
+  );
 
+  const extractionStartMs = performance.now();
   let transientRetries = 0;
   let invalidJsonRetries = 0;
+  let attemptNumber = 0;
 
   while (true) {
+    const remainingBudgetMs =
+      MAX_EXTRACTION_BUDGET_MS - (performance.now() - extractionStartMs);
+    if (remainingBudgetMs <= 1000) {
+      throw new ExtractionError(
+        'TIMEOUT',
+        'AI extraction took too long to respond. Please retry.',
+        504
+      );
+    }
+
+    attemptNumber += 1;
+    const attemptStart = performance.now();
+    const attemptTimeoutMs = Math.min(REQUEST_TIMEOUT_MS, remainingBudgetMs);
     const controller = new AbortController();
-    const timeoutHandle = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+    const timeoutHandle = setTimeout(() => controller.abort(), attemptTimeoutMs);
 
     try {
       const response = await ai.models.generateContent({
@@ -295,6 +326,7 @@ export async function extractReceiptWithGemini({
         );
       }
 
+      logPerfMs(`extract.geminiCall(attempt=${attemptNumber}, status=200)`, attemptStart);
       return {
         extraction: validated.data,
         model,
@@ -302,6 +334,7 @@ export async function extractReceiptWithGemini({
       };
     } catch (err) {
       clearTimeout(timeoutHandle);
+      logPerfMs(`extract.geminiCall(attempt=${attemptNumber}, status=200)`, attemptStart);
 
       if (err instanceof ExtractionError) {
         throw err;
@@ -312,6 +345,7 @@ export async function extractReceiptWithGemini({
         (err.name === 'AbortError' || err.message.toLowerCase().includes('abort'));
 
       if (isAbort) {
+        logPerfMs(`extract.geminiCall(attempt=${attemptNumber}, status=ABORT)`, attemptStart);
         if (transientRetries < MAX_TRANSIENT_RETRIES) {
           transientRetries += 1;
           await sleep(1500 * transientRetries);
@@ -325,18 +359,48 @@ export async function extractReceiptWithGemini({
       }
 
       if (err instanceof ApiError) {
-        if (isTransientStatus(err.status) && transientRetries < MAX_TRANSIENT_RETRIES) {
-          transientRetries += 1;
-          await sleep(err.status === 429 ? 2000 * transientRetries : 1500 * transientRetries);
-          continue;
+        const retryAfterSec =
+          err.status === 429 ? parseGeminiRetryDelaySeconds(err) : null;
+        if (perfEnabled()) {
+          console.info(
+            `[PERF] extract.geminiError(attempt=${attemptNumber}, status=${err.status}, retryDelay=${retryAfterSec ?? 'none'}, elapsed=${(performance.now() - attemptStart).toFixed(1)}ms)`
+          );
         }
 
         if (err.status === 429) {
+          const waitSec = retryAfterSec ?? 15;
+          const inlineDelayMs = (retryAfterSec ?? 2) * 1000;
+          const remainingMs =
+            MAX_EXTRACTION_BUDGET_MS - (performance.now() - extractionStartMs);
+
+          if (
+            transientRetries === 0 &&
+            (retryAfterSec === null ||
+              retryAfterSec <= MAX_INLINE_RATE_LIMIT_DELAY_SEC) &&
+            remainingMs > inlineDelayMs + 10_000
+          ) {
+            transientRetries += 1;
+            await sleep(inlineDelayMs);
+            continue;
+          }
+
           throw new ExtractionError(
             'RATE_LIMITED',
-            'Gemini API rate limit reached. Wait a moment and click Retry.',
-            429
+            `Gemini API rate limit reached. Retrying in ${waitSec}s.`,
+            429,
+            waitSec
           );
+        }
+
+        if (isTransientStatus(err.status) && transientRetries < MAX_TRANSIENT_RETRIES) {
+          transientRetries += 1;
+          const delayMs = 1500 * transientRetries;
+          const remainingMs =
+            MAX_EXTRACTION_BUDGET_MS - (performance.now() - extractionStartMs);
+          if (remainingMs > delayMs + 8_000) {
+            await sleep(delayMs);
+            continue;
+          }
         }
 
         if (err.status === 400 || err.status === 401 || err.status === 403) {

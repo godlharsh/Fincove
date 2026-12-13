@@ -3,6 +3,8 @@ import { createClient } from '@/lib/supabase/server';
 import { generateExpenseReportPdf } from '@/lib/reports';
 import { loadReportContext } from '@/lib/reports/query';
 
+export const maxDuration = 120;
+
 export async function GET(request: Request) {
   try {
     const supabase = await createClient();

@@ -5,6 +5,10 @@ import { logPerfMs, withPerfLog } from '@/lib/perf';
 
 const AUTH_ROUTES = new Set(['/login', '/signup']);
 
+export function isPublicHealthPath(pathname: string): boolean {
+  return pathname === '/api/health' || pathname === '/api/health/';
+}
+
 export async function updateSession(request: NextRequest) {
   const totalStart = performance.now();
   let supabaseResponse = NextResponse.next({
@@ -16,7 +20,7 @@ export async function updateSession(request: NextRequest) {
 
   if (!isSupabaseConfigured()) {
     // Allow /login and /signup to render a helpful configuration message if env vars are not set yet.
-    if (!isAuthRoute && !pathname.startsWith('/api/health')) {
+    if (!isAuthRoute && !isPublicHealthPath(pathname)) {
       const url = request.nextUrl.clone();
       url.pathname = '/login';
       url.searchParams.set('error', 'config');
@@ -51,7 +55,12 @@ export async function updateSession(request: NextRequest) {
   );
   const hasAuthenticatedClaims = Boolean(data?.claims?.sub);
 
-  if (!hasAuthenticatedClaims && !isAuthRoute && !pathname.startsWith('/auth/')) {
+  if (
+    !hasAuthenticatedClaims &&
+    !isAuthRoute &&
+    !pathname.startsWith('/auth/') &&
+    !isPublicHealthPath(pathname)
+  ) {
     logPerfMs(`proxy.total(${pathname})`, totalStart);
     if (pathname.startsWith('/api/')) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });

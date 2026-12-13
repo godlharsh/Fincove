@@ -120,6 +120,7 @@ export type UploadItemStatus =
   | 'queued'
   | 'uploading'
   | 'scanning'
+  | 'waiting_rate_limit'
   | 'ready_for_review'
   | 'failed'
   | 'skipped';
@@ -138,6 +139,8 @@ export interface UploadQueueItem {
   error: string | null;
   uploadedReceiptId: string | null;
   failedStage: 'upload' | 'extract' | null;
+  retryWaitSeconds?: number | null;
+  rateLimitRetries?: number;
 }
 
 export const RECEIPT_STATUS_LABELS: Record<ReceiptStatus, string> = {

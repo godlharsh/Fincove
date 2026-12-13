@@ -30,6 +30,8 @@ function checkDemoRateLimit(userId: string): boolean {
 
 const MAX_CONCURRENT_DEMO_SCANS = 2;
 
+export const maxDuration = 120;
+
 export async function POST(request: Request) {
   try {
     const supabase = await createClient();
@@ -90,8 +92,11 @@ export async function POST(request: Request) {
             })),
           });
 
-          const uploadedReceipts: Array<{ fileName: string; receipt: Receipt }> =
-            [];
+          const uploadedReceipts: Array<{
+            fileName: string;
+            receipt: Receipt;
+            bytes: Buffer;
+          }> = [];
           let failedCount = 0;
 
           // Upload & insert sequentially so created_at order stays deterministic for duplicate detection
@@ -129,6 +134,7 @@ export async function POST(request: Request) {
               uploadedReceipts.push({
                 fileName: sample.fileName,
                 receipt: insertRes.receipt,
+                bytes,
               });
               writeEvent({
                 type: 'progress',
@@ -166,7 +172,8 @@ export async function POST(request: Request) {
               const extractionResult = await processReceiptExtraction(
                 supabase,
                 entry.receipt,
-                user.id
+                user.id,
+                { prefetchedBuffer: entry.bytes }
               );
 
               if (extractionResult.ok) {

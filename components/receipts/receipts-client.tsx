@@ -51,6 +51,7 @@ import type {
 import type { ReceiptWithUrl } from '@/types';
 import type { ReceiptPolicySummary, WorkspacePolicyEvaluation } from '@/lib/policies';
 import type { SplitGroupWithShares, SplitsWorkspaceData } from '@/lib/splits';
+import { isProcessingReceiptStale } from '@/lib/ai/constants';
 import { cn } from '@/lib/cn';
 
 const SplitReceiptDialog = dynamic(
@@ -259,7 +260,26 @@ export function ReceiptsClient({
     }
   }, []);
 
+  const hasInFlightReceipts = React.useMemo(
+    () =>
+      receipts.some(
+        (r) =>
+          r.status === 'uploaded' ||
+          (r.status === 'processing' && !isProcessingReceiptStale(r.updated_at))
+      ),
+    [receipts]
+  );
+
+  React.useEffect(() => {
+    if (!hasInFlightReceipts) return;
+    const timer = setInterval(() => {
+      void loadReceipts(true);
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [hasInFlightReceipts, loadReceipts]);
+
   const handleScanReceipt = async (row: ReceiptWithUrl) => {
+    if (scanningIds[row.id]) return;
     setScanningIds((prev) => ({ ...prev, [row.id]: true }));
     setReceipts((prev) =>
       prev.map((item) =>
@@ -277,7 +297,19 @@ export function ReceiptsClient({
         receipt?: Receipt;
         line_items?: ReceiptLineItem[];
         error?: string;
+        code?: string | null;
+        retryAfterSeconds?: number | null;
       } | null;
+
+      if (response.status === 409 && payload?.code === 'ALREADY_PROCESSING') {
+        await loadReceipts(true);
+        toast({
+          variant: 'info',
+          title: 'Scan already in progress',
+          description: `${row.file_name} is currently being scanned.`,
+        });
+        return;
+      }
 
       if (!response.ok) {
         if (payload?.receipt) {
@@ -287,7 +319,11 @@ export function ReceiptsClient({
             )
           );
         }
-        throw new Error(payload?.error || 'AI extraction failed.');
+        const message =
+          response.status === 429 && payload?.retryAfterSeconds
+            ? `Gemini API rate limit reached. Try retrying in ${payload.retryAfterSeconds}s.`
+            : payload?.error || 'AI extraction failed.';
+        throw new Error(message);
       }
 
       await loadReceipts(true);
@@ -554,8 +590,16 @@ export function ReceiptsClient({
       header: 'Actions',
       align: 'right',
       render: (row) => {
-        const isScanning = Boolean(scanningIds[row.id]) || row.status === 'processing';
-        const canScan = row.status === 'uploaded' || row.status === 'failed';
+        const isStaleProcessing =
+          row.status === 'processing' &&
+          isProcessingReceiptStale(row.updated_at);
+        const isScanning =
+          Boolean(scanningIds[row.id]) ||
+          (row.status === 'processing' && !isStaleProcessing);
+        const canScan =
+          row.status === 'uploaded' ||
+          row.status === 'failed' ||
+          isStaleProcessing;
 
         return (
           <div className="inline-flex items-center justify-end gap-1">
@@ -564,17 +608,20 @@ export function ReceiptsClient({
                 variant="outline"
                 size="sm"
                 isLoading={isScanning}
+                disabled={isScanning}
                 onClick={() => void handleScanReceipt(row)}
                 className="min-h-[40px]"
                 leftIcon={
-                  row.status === 'failed' ? (
+                  row.status === 'failed' || isStaleProcessing ? (
                     <RotateCcw className="h-3.5 w-3.5" />
                   ) : (
                     <ScanSearch className="h-3.5 w-3.5" />
                   )
                 }
               >
-                {row.status === 'failed' ? 'Retry scan' : 'Scan'}
+                {row.status === 'failed' || isStaleProcessing
+                  ? 'Retry scan'
+                  : 'Scan'}
               </Button>
             )}
             <Link href={`/receipts/${row.id}/review?from=receipts`}>
